@@ -102,9 +102,8 @@ typedef unsigned long  u32;
 #define STATUS_PUSH_MS          200              /* 网页状态刷新周期 */
 #define LOG_BUF_LINES           60               /* 网页可回溯的历史日志条数 */
 #define LOG_LINE_LEN            128
-#define EEPROM_SIZE             256
-#define EEPROM_MAGIC            0x52434333UL     /* "RCC3", 用于判断参数是否已初始化 */
-#define CONFIG_VERSION          3
+#define CONFIG_NVS_NAMESPACE    "rc_car_cfg"     /* NVS 命名空间 (最多 15 字符) */
+#define CONFIG_VERSION          3                /* 参数结构版本, 变更时递增并重新初始化 */
 
 /*========================================================================
  * 八、命令与状态枚举
@@ -122,11 +121,9 @@ typedef unsigned long  u32;
 #define ST_FAULT                6
 
 /*========================================================================
- * 九、EEPROM 配置结构
+ * 九、运行参数配置结构 (持久化到 NVS)
  *========================================================================*/
 typedef struct {
-    u32 magic;
-    u16 version;
     u16 accel_ms;
     u16 decel_ms;
     u16 rev_decel_ms;
@@ -135,7 +132,6 @@ typedef struct {
     u16 symmetry_diff;
     u16 is_overload_code;
     u8  current_protect;
-    u8  reserved;
 } Config;
 
 extern Config cfg;

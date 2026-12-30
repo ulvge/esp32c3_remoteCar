@@ -57,7 +57,7 @@ button.warn{background:#b45309}
 </div>
 
 <div class="card">
-<h2>运行参数 (保存到 EEPROM)</h2>
+<h2>运行参数 (保存到 Flash NVS)</h2>
 <div class="row">
 <div><label>缓加速时间 ms (起步)</label><input id="accel_ms" type="number" min="100" max="10000"></div>
 <div><label>缓减速时间 ms (松手)</label><input id="decel_ms" type="number" min="100" max="10000"></div>

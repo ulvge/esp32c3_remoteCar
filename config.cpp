@@ -1,10 +1,11 @@
 /*========================================================================
- * config.cpp - EEPROM 参数读写、默认值与斜坡步进重算
+ * config.cpp - NVS (Flash) 参数读写、默认值与斜坡步进重算
+ *   ESP32-C3 无硬件 EEPROM, 使用 Preferences 库直接读写 NVS 分区
  *========================================================================*/
 #include "config.h"
 #include "logger.h"
 #include "motor.h"
-#include <EEPROM.h>
+#include <Preferences.h>
 #include <string.h>
 
 Config cfg;
@@ -13,7 +14,7 @@ const char *state_name[] = {
     "STOP", "ACCEL", "RUN", "DECEL", "REV_PREPARE", "REV_WAIT", "FAULT"
 };
 
-/* 把网页传入的参数限制在合理范围, 并重算 1ms 斜坡步进量 */
+/* 把参数限制在合理范围, 并重算 1ms 斜坡步进量 */
 static void config_apply_steps(void)
 {
     if (cfg.accel_ms < 100)
@@ -59,8 +60,6 @@ static void config_apply_steps(void)
 void config_set_default(void)
 {
     memset(&cfg, 0, sizeof(cfg));
-    cfg.magic = EEPROM_MAGIC;
-    cfg.version = CONFIG_VERSION;
     cfg.accel_ms = ACCEL_TIME_MS_DEFAULT;
     cfg.decel_ms = DECEL_TIME_MS_DEFAULT;
     cfg.rev_decel_ms = REVERSE_DECEL_MS_DEFAULT;
@@ -74,31 +73,58 @@ void config_set_default(void)
 
 void config_load(void)
 {
-    Config tmp;
+    Preferences prefs;
 
-    EEPROM.begin(EEPROM_SIZE);
-    EEPROM.get(0, tmp);
-
-    if (tmp.magic == EEPROM_MAGIC && tmp.version == CONFIG_VERSION)
+    if (!prefs.begin(CONFIG_NVS_NAMESPACE, false))
     {
-        cfg = tmp;
+        log_printf("NVS open failed, use defaults");
+        config_set_default();
+        return;
+    }
+
+    if (prefs.isKey("ver") && prefs.getUShort("ver") == CONFIG_VERSION)
+    {
+        cfg.accel_ms = prefs.getUShort("accel_ms", ACCEL_TIME_MS_DEFAULT);
+        cfg.decel_ms = prefs.getUShort("decel_ms", DECEL_TIME_MS_DEFAULT);
+        cfg.rev_decel_ms = prefs.getUShort("rev_decel_ms", REVERSE_DECEL_MS_DEFAULT);
+        cfg.rev_wait_ms = prefs.getUShort("rev_wait_ms", REVERSE_ZERO_WAIT_MS_DEFAULT);
+        cfg.duty_limit = prefs.getUShort("duty_limit", DUTY_LIMIT_DEFAULT);
+        cfg.symmetry_diff = prefs.getUShort("symmetry_diff", SYMMETRY_DIFF_DEFAULT);
+        cfg.is_overload_code = prefs.getUShort("is_overload_code", IS_OVERLOAD_CODE_DEFAULT);
+        cfg.current_protect = prefs.getUChar("current_protect", CURRENT_PROTECT_ENABLE_DEFAULT);
+        prefs.end();
         config_apply_steps();
-        log_printf("EEPROM config loaded");
+        log_printf("NVS config loaded");
     }
     else
     {
+        prefs.end();
         config_set_default();
-        EEPROM.put(0, cfg);
-        EEPROM.commit();
-        log_printf("EEPROM init default config");
+        config_save();
+        log_printf("NVS init default config");
     }
 }
 
 void config_save(void)
 {
-    cfg.magic = EEPROM_MAGIC;
-    cfg.version = CONFIG_VERSION;
+    Preferences prefs;
+
     config_apply_steps();
-    EEPROM.put(0, cfg);
-    EEPROM.commit();
+
+    if (!prefs.begin(CONFIG_NVS_NAMESPACE, false))
+    {
+        log_printf("NVS open failed, config not saved");
+        return;
+    }
+
+    prefs.putUShort("ver", CONFIG_VERSION);
+    prefs.putUShort("accel_ms", cfg.accel_ms);
+    prefs.putUShort("decel_ms", cfg.decel_ms);
+    prefs.putUShort("rev_decel_ms", cfg.rev_decel_ms);
+    prefs.putUShort("rev_wait_ms", cfg.rev_wait_ms);
+    prefs.putUShort("duty_limit", cfg.duty_limit);
+    prefs.putUShort("symmetry_diff", cfg.symmetry_diff);
+    prefs.putUShort("is_overload_code", cfg.is_overload_code);
+    prefs.putUChar("current_protect", cfg.current_protect);
+    prefs.end();
 }

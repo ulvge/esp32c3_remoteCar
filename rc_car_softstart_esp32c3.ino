@@ -2,7 +2,7 @@
  * 儿童遥控车 缓加速 / 缓减速 控制器  ESP32-C3 版 v2.0 (多文件结构)
  *
  * 本文件仅负责初始化顺序与主循环调度, 具体功能按文件拆分:
- *   config.h / config.cpp   全部宏定义、引脚、EEPROM 参数
+ *   config.h / config.cpp   全部宏定义、引脚、NVS 参数存储
  *   logger.h / logger.cpp   环形日志缓冲 (串口 + 网页 SSE)
  *   motor.h  / motor.cpp    LEDC PWM、ADC1 采集、缓加减速状态机
  *   monitor.h / monitor.cpp WiFi AP、网页监控、SSE 推送、OTA 升级
