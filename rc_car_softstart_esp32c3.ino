@@ -4,11 +4,13 @@
  * 本文件仅负责初始化顺序与主循环调度, 具体功能按文件拆分:
  *   config.h / config.cpp   全部宏定义、引脚、NVS 参数存储
  *   logger.h / logger.cpp   环形日志缓冲 (串口 + 网页 SSE)
+ *   rtc.h    / rtc.cpp      ESP32-C3 内部 RTC 内存时间保持 (不断电跨重启)
  *   motor.h  / motor.cpp    LEDC PWM、ADC1 采集、缓加减速状态机
  *   battery.h / battery.cpp 4S 铁锂电池 OCV-SOC 估算 (静置 + 带载压降补偿)
  *   gear.h   / gear.cpp     遥控档位识别与分档加减速斜率 (支持网页学习标定)
  *   rock.h   / rock.cpp     摇摇车模式检测与原板周期同步
- *   monitor.h / monitor.cpp WiFi AP、网页监控、SSE 推送、OTA 升级
+ *   monitor.h / monitor.cpp WiFi AP、网页监控、SSE 推送、单密码鉴权
+ *   ota.h    / ota.cpp     OTA 在线升级页面、上传与停机保护
  *   web_page.h              手机监控页面 HTML 模板
  *
  * ------------------------------------------------------------------------
@@ -64,6 +66,7 @@ void setup(void)
 #endif
 
     config_load();
+    logger_init_time();               /* 从内部 RTC 内存恢复真实时间 (不断电跨重启) */
     gear_init();                      /* 读取 NVS 中学习到的档位阈值 */
     battery_init();                   /* 建立初始 OCV 锚点 */
     monitor_init();
@@ -79,6 +82,7 @@ void setup(void)
 
 void loop(void)
 {
+    motor_tick();                     /* 1ms 电机节拍优先, 避免被 HTTP/SSE 阻塞 */
     monitor_tick();
-    motor_tick();
+    logger_tick();                    /* 周期性刷新内部 RTC 时间快照 */
 }

@@ -37,36 +37,6 @@ button{width:100%;background:#1d6fbd;color:#fff;border:0;border-radius:6px;paddi
 </html>
 )rawliteral";
 
-static const char OTA_PAGE_HTML[] PROGMEM = R"rawliteral(
-<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>OTA 在线升级</title>
-<style>
-*{box-sizing:border-box}
-body{margin:0;background:#0f141b;color:#e6edf5;font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;padding:16px}
-.card{max-width:420px;margin:0 auto;background:#18202a;border:1px solid #2a3645;border-radius:10px;padding:18px}
-h1{font-size:17px;margin:0 0 8px;color:#4fc3f7}
-.tip{color:#8b9bb0;font-size:12px;margin-bottom:14px}
-input{width:100%;background:#0f1620;border:1px solid #344254;border-radius:6px;color:#e6edf5;padding:8px;font-size:14px}
-button{width:100%;background:#b45309;color:#fff;border:0;border-radius:6px;padding:10px;font-size:15px;cursor:pointer;margin-top:14px}
-</style>
-</head>
-<body>
-<div class="card">
-<h1>OTA 在线升级</h1>
-<div class="tip">上传 Arduino IDE 导出的 .bin 固件，完成后自动重启。升级期间电机已停机锁定。</div>
-<form method="post" action="/update" enctype="multipart/form-data">
-<input type="file" name="firmware" accept=".bin" required>
-<button type="submit">上传并升级</button>
-</form>
-</div>
-</body>
-</html>
-)rawliteral";
-
 static const char INDEX_HTML[] PROGMEM = R"rawliteral(
 <!DOCTYPE html>
 <html lang="zh-CN">
@@ -93,7 +63,11 @@ button{background:#1d6fbd;color:#fff;border:0;border-radius:6px;padding:9px 12px
 button:hover{background:#2680d6}
 button.sec{background:#334155}
 button.warn{background:#b45309}
-#log{height:230px;overflow-y:auto;background:#0a0f16;border:1px solid #263241;border-radius:6px;padding:8px;font:12px/1.45 Consolas,Monaco,monospace;white-space:pre-wrap;word-break:break-all}
+.tabs{display:flex;gap:8px;margin-bottom:12px}
+.tabs button{flex:1;margin-top:0;background:#1e293b;color:#9fb0c4;border:1px solid #2a3645;border-radius:8px;padding:10px}
+.tabs button.active{background:#1d6fbd;color:#fff;border-color:#2680d6}
+.logbar{display:flex;justify-content:space-between;font-size:11px;color:#8b9bb0;margin-bottom:8px}
+#log{height:calc(100vh - 210px);min-height:320px;overflow-y:auto;background:#0a0f16;border:1px solid #263241;border-radius:6px;padding:8px;font:12px/1.45 Consolas,Monaco,monospace;white-space:pre-wrap;word-break:break-all}
 #log div{border-bottom:1px solid #16202b;padding:2px 0}
 .t{color:#64748b}
 .tip{font-size:12px;color:#8b9bb0;margin-top:8px}
@@ -105,6 +79,12 @@ button.warn{background:#b45309}
 <h1>遥控车缓启动控制器</h1>
 <div class="sub">ESP32-C3 &nbsp;|&nbsp; AP: RC-CAR-SOFTSTART &nbsp;|&nbsp; <span id="ip"></span> &nbsp;|&nbsp; 在线 <span id="uptime">0s</span></div>
 
+<div class="tabs">
+<button id="tab_main" class="tab active" type="button">监控 / 参数</button>
+<button id="tab_log" class="tab" type="button">实时日志</button>
+</div>
+
+<div id="pane_main">
 <div class="card">
 <h2>实时运行状态</h2>
 <div class="grid">
@@ -154,16 +134,32 @@ button.warn{background:#b45309}
 </div>
 <div class="tip" id="learnhint">档位学习状态：待机</div>
 </div>
+</div>
 
+<div id="pane_log" style="display:none">
 <div class="card">
 <h2>实时日志</h2>
+<div class="logbar"><span id="time_src">时间来源：相对毫秒 (等待同步)</span><span>已显示 <span id="log_count">0</span> 条</span></div>
 <div id="log"></div>
-<div class="tip">日志同时输出到板子 USB 串口 115200；OTA 上传 .bin 后自动重启生效</div>
+<div class="tip">日志经 SSE 实时推送，断线与重连按序号补发历史；同条日志也输出到 USB 串口 115200，时间戳一致</div>
+</div>
 </div>
 
 <script>
 var lastSeq = 0;
+var s_timeSynced = false;
+var timeFromPhone = false;
 var el = function(id){ return document.getElementById(id); };
+
+function updateTimeSrc(){
+  if (timeFromPhone){
+    el('time_src').textContent = '时间来源：手机真实时钟 (已同步)';
+  } else if (s_timeSynced){
+    el('time_src').textContent = '时间来源：内部 RTC 恢复 (重启不丢)';
+  } else {
+    el('time_src').textContent = '时间来源：相对毫秒 (未同步)';
+  }
+}
 el('ip').textContent = location.host;
 
 function fmtTime(ms){
@@ -174,20 +170,69 @@ function fmtTime(ms){
   return Math.floor(m/60) + 'h' + (m%60) + 'm';
 }
 
+function switchTab(name){
+  var box;
+  if (name === 'log'){
+    el('pane_main').style.display = 'none';
+    el('pane_log').style.display = '';
+    el('tab_main').className = 'tab';
+    el('tab_log').className = 'tab active';
+    box = el('log');
+    box.scrollTop = box.scrollHeight;
+  } else {
+    el('pane_main').style.display = '';
+    el('pane_log').style.display = 'none';
+    el('tab_main').className = 'tab active';
+    el('tab_log').className = 'tab';
+  }
+}
+
+function pad2(n){
+  if (n < 10) return '0' + n;
+  return '' + n;
+}
+function pad3(n){
+  var s = '00' + n;
+  return s.slice(-3);
+}
+
+function fmtStamp(stamp, synced){
+  var d, ms, s, m;
+  if (synced){
+    d = new Date(stamp);
+    return pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds()) + '.' + pad3(d.getMilliseconds());
+  }
+  ms = Math.floor(stamp) || 0;
+  s = Math.floor(ms / 1000);
+  m = Math.floor(s / 60);
+  return pad2(m % 60) + ':' + pad2(s % 60) + '.' + pad3(ms % 1000);
+}
+
 function addLog(text){
   var parts = text.split('|');
-  var ts = parts[0];
-  var msg = parts.slice(1).join('|');
+  var stamp = Number(parts[0]) || 0;
+  var synced = Number(parts[1]) === 1;
+  var msg = parts.slice(2).join('|');
   var d = document.createElement('div');
   var t = document.createElement('span');
   t.className = 't';
-  t.textContent = '[' + fmtTime(Number(ts) || 0) + '] ';
+  t.textContent = '[' + fmtStamp(stamp, synced) + '] ';
   d.appendChild(t);
   d.appendChild(document.createTextNode(msg));
   var box = el('log');
   box.appendChild(d);
-  while (box.childNodes.length > 120) box.removeChild(box.firstChild);
+  while (box.childNodes.length > 400) box.removeChild(box.firstChild);
   box.scrollTop = box.scrollHeight;
+  el('log_count').textContent = String(box.childNodes.length);
+}
+
+function syncTime(){
+  fetch('/api/time', {method:'POST', body:String(Date.now())}).then(function(r){
+    if (r.ok){
+      timeFromPhone = true;
+      updateTimeSrc();
+    }
+  });
 }
 
 function applyCfg(c){
@@ -263,6 +308,8 @@ function startSse(token){
       el('learnhint').textContent = '档位学习状态：已完成，阈值已保存到 Flash NVS';
     }
     el('mem').textContent = s.clients + ' / ' + Math.round(s.heap/1024) + ' KB';
+    s_timeSynced = (s.time_synced === 1);
+    updateTimeSrc();
   });
   es.addEventListener('log', function(e){
     lastSeq = Number(e.lastEventId);
@@ -279,7 +326,11 @@ function loadCfg(){
   fetch('/api/config').then(function(r){ return r.json(); }).then(applyCfg);
 }
 
+el('tab_main').onclick = function(){ switchTab('main'); };
+el('tab_log').onclick = function(){ switchTab('log'); };
+
 loadCfg();
+syncTime();
 connect();
 
 el('btn_save').onclick = function(){

@@ -1,5 +1,5 @@
 /*========================================================================
- * monitor.cpp - WiFi AP、WebServer、SSE 实时推送、HTTP OTA 升级
+ * monitor.cpp - WiFi AP、WebServer、SSE 实时推送与单密码鉴权
  *========================================================================*/
 #include "monitor.h"
 #include "motor.h"
@@ -7,10 +7,10 @@
 #include "gear.h"
 #include "rock.h"
 #include "logger.h"
+#include "ota.h"
 #include "web_page.h"
 #include <WiFi.h>
 #include <WebServer.h>
-#include <Update.h>
 #include <DNSServer.h>
 #include <esp_system.h>
 
@@ -28,12 +28,10 @@ typedef struct {
 /* 单密码登录: 会话令牌同时用于 Cookie 与 SSE 鉴权 (设备重启后失效) */
 typedef struct {
     char token[33];
-    bool is_ota_upload_auth;
-    bool is_ota_upload_ok;
 } WebAuthState;
 
 static SseState g_sse = { 0, 0, true };
-static WebAuthState g_web_auth = { "", false, false };
+static WebAuthState g_web_auth = { "" };
 
 static void generate_session_token(void)
 {
@@ -56,7 +54,7 @@ static void generate_session_token(void)
     g_web_auth.token[32] = '\0';
 }
 
-static bool web_auth_check(void)
+bool web_auth_check(void)
 {
     String cookie;
 
@@ -80,7 +78,7 @@ static void web_send_session_cookie(void)
     server.sendHeader("Set-Cookie", header);
 }
 
-static void web_auth_deny(bool is_wrong_password)
+void web_auth_deny(bool is_wrong_password)
 {
     String html = FPSTR(LOGIN_PAGE_HTML);
     String tip = "请输入访问密码";
@@ -120,9 +118,10 @@ static bool sse_token_matches(const String &req)
  *========================================================================*/
 static size_t sse_send_log(WiFiClient &client, const LogLine &line)
 {
-    return client.printf("id: %lu\nevent: log\ndata: %lu|%s\n\n",
+    return client.printf("id: %lu\nevent: log\ndata: %llu|%u|%s\n\n",
                          (unsigned long)line.seq,
-                         (unsigned long)line.ts,
+                         (unsigned long long)line.epoch_ms,
+                         (unsigned)line.is_synced,
                          line.text);
 }
 
@@ -173,7 +172,7 @@ static size_t sse_send_status(WiFiClient &client)
                          "\"heap\":%u,\"clients\":%u,\"ota_lock\":%u,"
                          "\"brake_req\":%u,\"accel_ms\":%u,\"decel_ms\":%u,"
                          "\"rock_active\":%u,\"rock_period_ms\":%u,\"rock_half_ms\":%u,"
-                         "\"rock_limit\":%u}\n\n",
+                         "\"rock_limit\":%u,\"time_synced\":%u}\n\n",
                          (unsigned long)millis(),
                          (unsigned)g_motor.state, state_name[g_motor.state],
                          (unsigned)g_motor.dir, dir_name,
@@ -199,7 +198,8 @@ static size_t sse_send_status(WiFiClient &client)
                          (unsigned)g_motor.is_brake_request,
                          (unsigned)cfg.accel_ms, (unsigned)cfg.decel_ms,
                          (unsigned)rock_is_active(), (unsigned)g_rock.period_ms,
-                         (unsigned)g_rock.half_ms, (unsigned)cfg.rock_duty_limit);
+                         (unsigned)g_rock.half_ms, (unsigned)cfg.rock_duty_limit,
+                         (unsigned)logger_is_time_synced());
 }
 
 static void sse_accept_client(void)
@@ -341,6 +341,28 @@ static void handle_auth_token(void)
         return;
     }
     server.send(200, "text/plain; charset=utf-8", g_web_auth.token);
+}
+
+/* 手机打开页面时回传 Date.now(), 板子据此把日志时间戳换算成真实时钟 */
+static void handle_time_sync(void)
+{
+    String body = server.arg("plain");
+    u64 epoch_ms;
+
+    if (!web_auth_check())
+    {
+        web_auth_deny(0);
+        return;
+    }
+    epoch_ms = (u64)atoll(body.c_str());
+    if (epoch_ms < 1000000000000ULL)
+    {
+        server.send(400, "text/plain; charset=utf-8", "时间戳无效");
+        return;
+    }
+    logger_set_time(epoch_ms);
+    log_printf("Time synced from phone, epoch=%llu", (unsigned long long)epoch_ms);
+    server.send(200, "text/plain; charset=utf-8", "时间已同步");
 }
 
 static void handle_root(void)
@@ -504,18 +526,6 @@ static void handle_config_reset(void)
     server.send(200, "text/plain; charset=utf-8", "已恢复默认参数");
 }
 
-static void handle_ota_prepare(void)
-{
-    if (!web_auth_check())
-    {
-        web_auth_deny(0);
-        return;
-    }
-    motor_ota_lock();
-    log_printf("OTA mode entered, motor locked");
-    server.send(200, "text/plain; charset=utf-8", "电机已停机，即将跳转升级页面");
-}
-
 static void handle_gear_learn(void)
 {
     if (!web_auth_check())
@@ -525,92 +535,6 @@ static void handle_gear_learn(void)
     }
     gear_start_learn();
     server.send(200, "text/plain; charset=utf-8", "开始学习档位：请依次按住每个档位至少0.5秒");
-}
-
-/* 自行实现 OTA 上传, 使 /update 的 GET 与 POST 都经过同一套密码判定 */
-static void handle_ota_page(void)
-{
-    String html = FPSTR(OTA_PAGE_HTML);
-
-    if (!web_auth_check())
-    {
-        web_auth_deny(0);
-        return;
-    }
-    server.send(200, "text/html; charset=utf-8", html);
-}
-
-static void handle_ota_upload(void)
-{
-    HTTPUpload &upload = server.upload();
-
-    if (upload.status == UPLOAD_FILE_START)
-    {
-        g_web_auth.is_ota_upload_auth = web_auth_check();
-        g_web_auth.is_ota_upload_ok = false;
-        if (!g_web_auth.is_ota_upload_auth)
-        {
-            return;
-        }
-        motor_ota_lock();
-        log_printf("OTA upload start, size=%u", (unsigned)upload.totalSize);
-        if (!Update.begin(UPDATE_SIZE_UNKNOWN))
-        {
-            g_web_auth.is_ota_upload_ok = false;
-            Update.printError(Serial);
-        }
-        else
-        {
-            g_web_auth.is_ota_upload_ok = true;
-        }
-    }
-    else if (upload.status == UPLOAD_FILE_WRITE)
-    {
-        if (!g_web_auth.is_ota_upload_auth || !g_web_auth.is_ota_upload_ok)
-        {
-            return;
-        }
-        if (Update.write(upload.buf, upload.currentSize) != upload.currentSize)
-        {
-            g_web_auth.is_ota_upload_ok = false;
-            Update.printError(Serial);
-        }
-    }
-    else if (upload.status == UPLOAD_FILE_END)
-    {
-        if (!g_web_auth.is_ota_upload_auth || !g_web_auth.is_ota_upload_ok)
-        {
-            return;
-        }
-        if (Update.end(true))
-        {
-            log_printf("OTA upload OK, rebooting");
-        }
-        else
-        {
-            g_web_auth.is_ota_upload_ok = false;
-            Update.printError(Serial);
-        }
-    }
-}
-
-static void handle_ota_post(void)
-{
-    if (!web_auth_check() || !g_web_auth.is_ota_upload_auth)
-    {
-        web_auth_deny(0);
-        return;
-    }
-    if (g_web_auth.is_ota_upload_ok && Update.isFinished())
-    {
-        server.send(200, "text/plain; charset=utf-8", "升级成功，正在重启");
-        delay(200);
-        ESP.restart();
-    }
-    else
-    {
-        server.send(500, "text/plain; charset=utf-8", "升级失败，请重新上传固件 .bin");
-    }
 }
 
 /*========================================================================
@@ -632,14 +556,13 @@ void monitor_init(void)
     server.on("/api/login", HTTP_POST, handle_login);
     server.on("/api/logout", HTTP_POST, handle_logout);
     server.on("/api/auth_token", HTTP_GET, handle_auth_token);
+    server.on("/api/time", HTTP_POST, handle_time_sync);
     server.on("/api/status", HTTP_GET, handle_status);
     server.on("/api/config", HTTP_GET, handle_config_get);
     server.on("/api/config", HTTP_POST, handle_config_save);
     server.on("/api/reset", HTTP_GET, handle_config_reset);
-    server.on("/api/ota", HTTP_POST, handle_ota_prepare);
     server.on("/api/gear_learn", HTTP_POST, handle_gear_learn);
-    server.on(OTA_PATH, HTTP_GET, handle_ota_page);
-    server.on(OTA_PATH, HTTP_POST, handle_ota_post, handle_ota_upload);
+    ota_init(server);                 /* OTA 路由独立在 ota.cpp */
     server.onNotFound(handle_root);
     server.begin();
     sseServer.begin();

@@ -7,9 +7,10 @@
 
 #include <Arduino.h>
 
-typedef unsigned char  u8;
-typedef unsigned int   u16;
-typedef unsigned long  u32;
+typedef unsigned char        u8;
+typedef unsigned int         u16;
+typedef unsigned long        u32;
+typedef unsigned long long   u64;
 
 /*========================================================================
  * 一、WiFi / OTA / 网页服务参数
@@ -229,8 +230,11 @@ typedef struct {
 #define DEBUG_SERIAL_ENABLE     1
 #define UART_BAUD               115200UL
 #define STATUS_PUSH_MS          200              /* 网页状态刷新周期 */
-#define LOG_BUF_LINES           60               /* 网页可回溯的历史日志条数 */
+#define LOG_BUF_LINES           200              /* 板子环形缓冲条数, 断线重连可补发的历史日志 */
 #define LOG_LINE_LEN            128
+#define RTC_TIME_SAVE_MS        1000             /* 内部 RTC 内存刷新周期, 重启后可恢复真实时间 */
+#define RTC_TIME_MAGIC          0x52434354UL     /* "RCCT", 校验内部 RTC 时间是否有效 */
+#define RTC_TIME_VER            1U               /* RTC 存储结构版本, 布局变更时递增 */
 #define CONFIG_NVS_NAMESPACE    "rc_car_cfg"     /* NVS 命名空间 (最多 15 字符) */
 #define CONFIG_VERSION          10               /* 参数结构版本, 变更时递增并重新初始化 */
 

@@ -1,5 +1,5 @@
 /*========================================================================
- * monitor.h - WiFi AP、网页监控、SSE 日志推送与 OTA 在线升级
+ * monitor.h - WiFi AP、网页监控与 SSE 日志推送
  *========================================================================*/
 #ifndef MONITOR_H
 #define MONITOR_H
@@ -8,5 +8,9 @@
 
 void monitor_init(void);
 void monitor_tick(void);
+
+/* 供 ota.cpp 复用同一套单密码会话鉴权 */
+bool web_auth_check(void);
+void web_auth_deny(bool is_wrong_password);
 
 #endif
