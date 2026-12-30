@@ -1,0 +1,268 @@
+/*========================================================================
+ * config.h - 全部硬件引脚、默认参数与编译开关
+ * 调试时只需要改本文件里的宏定义
+ *========================================================================*/
+#ifndef CONFIG_H
+#define CONFIG_H
+
+#include <Arduino.h>
+
+typedef unsigned char  u8;
+typedef unsigned int   u16;
+typedef unsigned long  u32;
+
+/*========================================================================
+ * 一、WiFi / OTA / 网页服务参数
+ *========================================================================*/
+#define WIFI_AP_SSID            "RC-CAR-SOFTSTART"
+#define WIFI_AP_PASS            "12345678"       /* 至少 8 位; 留空则为开放网络 */
+#define WIFI_AP_CHANNEL         1
+#define WIFI_AP_MAX_CLIENT      4
+#define WIFI_AP_IP              IPAddress(192, 168, 4, 1)
+#define WIFI_AP_GATEWAY         IPAddress(192, 168, 4, 1)
+#define WIFI_AP_MASK            IPAddress(255, 255, 255, 0)
+#define HTTP_PORT               80
+#define SSE_PORT                81               /* 独立端口推送状态与日志, 不阻塞网页和 OTA */
+#define CAPTIVE_PORTAL_ENABLE   1                /* 1=手机连热点自动弹出配置页 */
+#define OTA_PATH                "/update"
+#define OTA_PREPARE_LOCK_MS     60000UL          /* 进入升级模式后保持停机的保护时间 */
+#define WEB_LOGIN_PASSWORD      "123456780"      /* 网页登录固定密码 (无需账号名) */
+#define WEB_SESSION_COOKIE      "rc_car_session" /* 登录会话 Cookie 名 */
+#define WEB_SESSION_MAX_AGE     86400            /* 登录保持时间, 秒; 重启后会话失效 */
+
+/*========================================================================
+ * 二、引脚定义 (ESP32-C3, 避开 strapping GPIO2/8/9 与 flash GPIO11~17)
+ *========================================================================*/
+#define PIN_BTS7960_RPWM                6         /* GPIO6  -> BTS7960 RPWM (正转 PWM) */
+#define PIN_BTS7960_LPWM                7         /* GPIO7  -> BTS7960 LPWM (反转 PWM) */
+#define PIN_BTS7960_ENABLE              10        /* GPIO10 -> BTS7960 R_EN / L_EN (两脚并接) */
+#define PIN_ADC_RECEIVER_M_PLUS         0         /* GPIO0  <- 原车接收板 M+ (ADC1_CH0) */
+#define PIN_ADC_RECEIVER_M_MINUS        1         /* GPIO1  <- 原车接收板 M- (ADC1_CH1) */
+#define PIN_ADC_BTS7960_CURRENT_SENSE   3         /* GPIO3  <- BTS7960 IS 电流检测 (ADC1_CH2) */
+#define PIN_ADC_BATTERY_VOLTAGE         4         /* GPIO4  <- 4S 铁锂电池分压采样 (ADC1_CH3) */
+#define STATUS_LED_ENABLE               0         /* 1=启用状态指示灯, 按实际板子改 */
+#define PIN_STATUS_LED                  5         /* GPIO5  -> 可选状态指示灯 */
+
+/*========================================================================
+ * 三、LEDC 硬件 PWM 参数
+ *   80MHz / 16000Hz / 1024 = 4.88, 分频器可实现, 10 位分辨率
+ *========================================================================*/
+#define PWM_FREQ_HZ             16000UL          /* 16kHz, 高于人耳听觉 */
+#define PWM_RESOLUTION_BITS     10
+#define PWM_MAX_DUTY            ((1UL << PWM_RESOLUTION_BITS) - 1UL)
+
+#define DUTY_SCALE              10000UL          /* 内部占空比刻度: 10000 = 100.00% */
+#define DUTY_LIMIT_DEFAULT      10000UL          /* BTS7960 高边为 P 管, 可到 100% */
+#define DUTY_START_KICK         0UL              /* 起步最小台阶, 0=纯线性最柔和 */
+#define DUTY_TO_LEDC(d)         ((u32)(d) * PWM_MAX_DUTY / DUTY_SCALE)
+
+/*========================================================================
+ * 四、加减速斜坡默认参数 (单位 ms, 网页可在线调整并保存)
+ *========================================================================*/
+#define ACCEL_TIME_MS_DEFAULT       2000UL       /* 静止 -> 100% 缓加速时间 */
+#define DECEL_TIME_MS_DEFAULT       1800UL       /* 松手后 100% -> 0 缓减速时间 */
+#define BRAKE_DECEL_MS_DEFAULT      300UL        /* 前进中按后退(前方危险) 100% -> 0 急减速归零时间 */
+#define REVERSE_ZERO_WAIT_MS_DEFAULT 300UL       /* 归零后等待时间, 再反向起步 */
+#define CMD_DEBOUNCE_MS             10           /* 指令防抖, 防遥控抖动; 兼顾极短点按 */
+
+/* 极短点按(点动)补偿: 缓加速下短按占空比太低无法起步, 松手时补一个最小可动脉冲 */
+#define JOG_COMPENSATE_ENABLE       1            /* 1=启用点动微调: 短按后低速走约 2 秒再停 */
+#define JOG_MAX_HOLD_MS             180          /* 按住短于此值视为点动 */
+#define JOG_RAMP_UP_MS_DEFAULT      1000UL       /* 点动 0 -> 最高速 缓上升时间 ms */
+#define JOG_RAMP_DOWN_MS_DEFAULT    1000UL       /* 点动 最高速 -> 0 缓下降时间 ms */
+#define JOG_DUTY_MAX_DEFAULT        2500UL       /* 点动最高占空比 25% (约最低速 1 档典型值的 3/4), 固定不随档位变化 */
+
+/* 特殊场景开关: 默认关闭的项需现场实测确认后再启用 */
+#define FAULT_REQUIRE_RELEASE_ENABLE 1           /* 过流故障恢复后须松手一次才允许起步 */
+#define DUAL_HIGH_FAULT_ENABLE       0           /* 1=检测到 M+/M- 同时为高时判输入异常 (仅松手为 0/0 时启用) */
+#define DUAL_HIGH_ADC_CODE           900         /* 双高异常判据 ADC 码 */
+#define DYNAMIC_FULL_DUTY_ENABLE     1           /* 1=用实时电池电压归一化 M+/M- 占空比 (推荐, 适应 11~14.6V) */
+#define RECEIVER_OUTPUT_LOSS_PCT     97          /* 接收板输出相对电池电压的折算系数 %, 满档压降修正 */
+#define BATTERY_PROTECT_ENABLE       0           /* 1=启用电池欠压/过压保护 (需先标定分压) */
+#define BATTERY_LOW_MV               11000UL     /* 4S 铁锂欠压保护阈值, 11.0V (2.75V/串) */
+#define BATTERY_HIGH_MV              15000UL     /* 4S 铁锂过压保护阈值, 15.0V (3.75V/串) */
+
+/*========================================================================
+ * 五、指令采集与松手识别参数
+ *   松手判定用 "M+ 与 M- 对称", 同时兼容 0/0 与 12/12
+ *   100k 上臂 + 10k 下臂: 12.8V -> 1.16V, 14.6V -> 1.33V
+ *   低通只保留分压中点并 10uF 到 GND (τ≈9ms), 不要再串 47k/并 22k,
+ *   否则既改变分压比又让 τ 增大到 66~150ms, 极短点按会采不到
+ *========================================================================*/
+#define ADC_VREF_MV             3300UL           /* 11dB 衰减标称满量程, 实测偏高可改 3100 */
+#define BOARD_VOLT_MV           12800UL          /* 4S 铁锂标称电压 3.2V x 4 = 12.8V */
+#define DIVIDER_TOP_K           100UL            /* 分压上臂 100k */
+#define DIVIDER_BOT_K           10UL             /* 分压下臂 10k */
+#define ADC_MAX_CODE            4095UL           /* 12 位 ADC 满码 */
+#define ADC_FULL_DUTY_CODE      ((u32)ADC_MAX_CODE * BOARD_VOLT_MV * DIVIDER_BOT_K \
+                                 / (DIVIDER_TOP_K + DIVIDER_BOT_K) / ADC_VREF_MV)  /* 约 1445 */
+#define BATT_ADC_VALID_MV       3000UL           /* 电池 ADC 有效门槛 mV, 仅判断采样是否建立, 不是欠压阈值 */
+#define BATT_ADC_VALID_CODE     ((u32)BATT_ADC_VALID_MV * ADC_MAX_CODE * DIVIDER_BOT_K \
+                                 / (ADC_VREF_MV * (DIVIDER_TOP_K + DIVIDER_BOT_K)))  /* 约 338 码 */
+
+#define SYMMETRY_DIFF_DEFAULT   40               /* M+/M- 差值小于此值判松手, 约 3% 占空比 */
+#define ADC_SAMPLE_INTERVAL_MS  5                /* 电池估算刷新周期 ms */
+#define ADC_SAMPLE_COUNT        2                /* 每通道采样次数, 也是 raw[] 数组长度; 结构体数组长度必须用编译期宏 */
+#define ADC_FILTER_SHIFT        1                /* 配置数组默认: 一阶滤波 new = (old + avg)/2 */
+#define TARGET_FROM_ADC(code, full_code) ((u32)(code) * DUTY_SCALE / (full_code))
+
+/*========================================================================
+ * 五之二、ADC 通道结构体与配置
+ *   raw[] = 每次大循环采 1 次后环形保存的原始 12 位 ADC 码值, 长度由 ADC_SAMPLE_COUNT 宏定义
+ *   value = raw[] 平均 + 一阶滤波后的当前 ADC 码值
+ *   human = 换算后的实际电压 mV (整数, 无小数)
+ *   filter_shift 可按通道分别配置滤波次数
+ *========================================================================*/
+#define ADC_ATTENUATION_DEFAULT ADC_11db
+
+typedef enum {
+    ADC_CH_RECEIVER_M_PLUS = 0,
+    ADC_CH_RECEIVER_M_MINUS,
+    ADC_CH_BTS7960_CURRENT_SENSE,
+    ADC_CH_BATTERY_VOLTAGE,
+    ADC_CH_COUNT
+} AdcChannelId;
+
+typedef struct {
+    u8  pin;                            /* GPIO 引脚 */
+    volatile u16 raw[ADC_SAMPLE_COUNT]; /* 每次大循环采 1 次, 环形保存最近 N 次原始码值 */
+    u8  raw_index;                      /* 下一次写入 raw[] 的下标 */
+    volatile u16 value;                 /* raw[] 平均 + 一阶滤波后的当前 ADC 码值 */
+    volatile u16 human;                 /* 换算后的电压 mV, 整数无小数 */
+    u8  filter_shift;                   /* 一阶低通滤波次数: new=(old*(2^n-1)+avg)>>n */
+    u16 divider_top_k;                  /* 分压上臂 kΩ */
+    u16 divider_bot_k;                  /* 分压下臂 kΩ */
+    u16 calib_pct;                      /* 电压读数校准 %, 默认 100 */
+} AdcChannel;
+
+/*========================================================================
+ * 六、电流保护默认参数 (BTS7960 IS 脚, 未接线时保持关闭)
+ *   IS 经 100k/10k 分压后送 GPIO3; 典型 RIS=1k 时 V_IS ≈ I/8.5
+ *   20A -> 2.35V -> 分压后 0.214V -> ADC 约 265
+ *   首次使用请串表标定 IS_OVERLOAD_CODE_DEFAULT
+ *========================================================================*/
+#define CURRENT_PROTECT_ENABLE_DEFAULT  0
+#define IS_OVERLOAD_CODE_DEFAULT        265
+#define IS_DEBOUNCE_MS                  20
+#define FAULT_LOCK_MS                   2000UL
+
+/*========================================================================
+ * 六之二、4S 铁锂电池电压估算电量 (SOC) 参数
+ *   3.2V x 4 = 12.8V 标称, 满充静置约 13.6~13.8V, 充电末 14.6V,
+ *   放电平台极平 (13.2~12.5V 覆盖约 30%~85%), 所以必须区分:
+ *     1) 静置电压 (真实 OCV) 2) 带载电压 (OCV - I*R) 3) 压降补偿后的 OCV
+ *   OCV-SOC 表按电压从低到高排列, 中间用线性插值, 需按实测充放电曲线微调
+ *========================================================================*/
+#define BATT_CELL_COUNT                 4
+#define BATT_VOLT_CALIB_PCT             100      /* 电压读数校准 %, 与万用表对比后微调 */
+/* 29 点 OCV-SOC 表, 平坦区 (12.4~13.3V) 每 40~120mV 一个分档,
+ * 点越密, 分段线性插值越贴近真实 4S 铁锂放电曲线; 两表点数和顺序必须一一对应 */
+#define BATT_OCV_MV_TABLE               {10000, 10800, 11200, 11600, 12000, 12200, \
+                                         12400, 12520, 12640, 12720, 12780, 12840, \
+                                         12880, 12920, 12960, 13000, 13040, 13080, \
+                                         13120, 13160, 13200, 13240, 13280, 13320, \
+                                         13400, 13500, 13600, 13700, 13800}
+#define BATT_OCV_SOC_TABLE              {0,     1,     2,     4,     6,     9,     \
+                                         12,    16,    20,    25,    30,    35,    \
+                                         40,    45,    50,    55,    60,    64,    \
+                                         68,    72,    76,    80,    84,    88,    \
+                                         92,    95,    98,    99,    100}
+#define BATT_OCV_EMPTY_MV               10000UL  /* 0% 对应的静置电压, 防止锚点无下限跟随 */
+#define BATT_CHARGE_DETECT_MV           14200UL  /* 静置且高于此值判为正在充电 */
+#define BATT_CHARGE_HYST_MV             200UL    /* 充电判断回差 */
+#define BATT_SETTLE_MS                  5000UL   /* 卸负载后等待电池去极化再采 OCV */
+#define BATT_VOLT_FAST_SHIFT            2        /* 电压快滤: 每 5ms 一次, τ≈15ms */
+#define BATT_VOLT_REST_SHIFT            3        /* 静置电压慢滤: τ≈280ms */
+#define BATT_SOC_SMOOTH_SHIFT           3        /* SOC 平滑: 抑制平台区抖动 */
+
+#define BATT_SAG_COMPENSATE_ENABLE      1        /* 1=带载时做压降补偿估算真实 OCV */
+#define BATT_SAG_COEFF_DEFAULT          320UL    /* 满占空比时的等效压降 mV, 在线自学习 */
+#define BATT_SAG_COEFF_MIN              60UL
+#define BATT_SAG_COEFF_MAX              1200UL
+#define BATT_SAG_LEARN_MIN_DUTY         1500UL   /* 占空比 >15% 才学习压降 */
+#define BATT_SAG_LEARN_DUTY_TOL         300UL    /* 学习期间占空比波动 <3% */
+#define BATT_SAG_LEARN_MIN_MS           600UL    /* 稳定负载持续时间 */
+#define BATT_SAG_LEARN_SHIFT            3        /* 压降系数慢速收敛 */
+#define BATT_LONG_LOAD_TRACK_ENABLE     1        /* 1=长时间带载时缓慢跟随 OCV 下降 */
+#define BATT_LONG_LOAD_MS               30000UL  /* 连续带载超过 30s 开始跟随 */
+
+#define BATT_CURRENT_SENSE_ENABLE       0        /* 1=启用 BTS7960 IS 电流估算 (需先标定) */
+#define BATT_IS_ZERO_CODE               20       /* IS 零点 ADC 码 */
+#define BATT_IS_IDLE_MARGIN             15       /* IS 超过零点+此值判为带载 */
+#define BATT_IS_MA_PER_CODE             40UL     /* 每 ADC 码对应 mA, 串表标定 */
+#define BATT_R_INT_DEFAULT_MOHM         40UL     /* 估算电池内阻 mΩ */
+#define BATT_R_INT_MIN_MOHM             10UL
+#define BATT_R_INT_MAX_MOHM             200UL
+
+/*========================================================================
+ * 六之三、遥控档位识别参数
+ *   假设: 遥控器档位通过改变接收板 M+/M- 的 PWM 占空比体现
+ *   例如 1档≈35%, 2档≈65%, 3档≈100%; 从归一化源占空比划分档位
+ *   默认 3 档, 分界阈值 50% / 83%; 可用网页「学习档位」自动标定
+ *   每档对应不同的加减速时间倍率 (%, 相对基础 accel_ms / decel_ms)
+ *========================================================================*/
+#define GEAR_COUNT                      3
+#define GEAR_DEFAULT                    2        /* 未识别前的默认档位 */
+#define GEAR_THRESHOLD_TABLE            {5000, 8300}   /* 1/2 档 50%, 2/3 档 83% (0~10000) */
+#define GEAR_MIN_DUTY                   500      /* 源占空比 <5% 不判档 */
+#define GEAR_CONFIRM_MS                 120      /* 档位确认时间, 避开接收板 PWM 建立瞬间 */
+#define GEAR_LEVEL_MIN_GAP              400      /* 学习时两档至少差 4% */
+#define GEAR_LEARN_HOLD_MS              500      /* 学习时每个档位需按住 ≥0.5s */
+#define GEAR_LEARN_NVS_NAMESPACE        "rc_car_gear"
+
+#define GEAR_ACCEL_SCALE_TABLE          {150, 100, 65} /* 1档慢1.5倍, 2档基准, 3档快0.65倍 */
+#define GEAR_DECEL_SCALE_TABLE          {130, 100, 75}
+
+/*========================================================================
+ * 七、调试与存储参数
+ *========================================================================*/
+#define DEBUG_SERIAL_ENABLE     1
+#define UART_BAUD               115200UL
+#define STATUS_PUSH_MS          200              /* 网页状态刷新周期 */
+#define LOG_BUF_LINES           60               /* 网页可回溯的历史日志条数 */
+#define LOG_LINE_LEN            128
+#define CONFIG_NVS_NAMESPACE    "rc_car_cfg"     /* NVS 命名空间 (最多 15 字符) */
+#define CONFIG_VERSION          8                /* 参数结构版本, 变更时递增并重新初始化 */
+
+/*========================================================================
+ * 八、命令与状态枚举
+ *========================================================================*/
+#define CMD_STOP                0
+#define CMD_FWD                 1
+#define CMD_REV                 2
+
+#define ST_STOP                 0
+#define ST_ACCEL                1
+#define ST_RUN                  2
+#define ST_DECEL                3
+#define ST_REV_PREPARE          4
+#define ST_REV_WAIT             5
+#define ST_FAULT                6
+#define ST_BRAKE_DECEL          7
+#define ST_JOG                  8
+
+/*========================================================================
+ * 九、运行参数配置结构 (持久化到 NVS)
+ *========================================================================*/
+typedef struct {
+    u16 accel_ms;
+    u16 decel_ms;
+    u16 brake_decel_ms;
+    u16 rev_wait_ms;
+    u16 duty_limit;
+    u16 symmetry_diff;
+    u16 is_overload_code;
+    u16 jog_up_ms;
+    u16 jog_down_ms;
+    u16 jog_duty_max;
+    u8  current_protect;
+} Config;
+
+extern Config cfg;
+extern const char *state_name[];
+
+void config_load(void);
+void config_save(void);
+void config_set_default(void);
+
+#endif

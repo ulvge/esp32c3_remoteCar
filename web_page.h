@@ -117,9 +117,9 @@ button.warn{background:#b45309}
 <div class="item"><div class="k">电池端电压 / 估算 OCV</div><div class="v" id="batt">- / - V</div></div>
 <div class="item"><div class="k">电池状态 / 静置计时</div><div class="v" id="batt_state">-</div></div>
 <div class="item"><div class="k">压降补偿 / 估算电流</div><div class="v" id="sag">-</div></div>
-<div class="item"><div class="k">M+ / M- ADC</div><div class="v" id="adc">- / -</div></div>
+<div class="item"><div class="k">M+ / M- ADC (电压 mV)</div><div class="v" id="adc">- / -</div></div>
 <div class="item"><div class="k">松手电平 REL</div><div class="v" id="rel">-</div></div>
-<div class="item"><div class="k">IS 电流 ADC</div><div class="v" id="is">-</div></div>
+<div class="item"><div class="k">IS 电流 ADC (电压 mV)</div><div class="v" id="is">-</div></div>
 <div class="item"><div class="k">反向急减速中</div><div class="v" id="brake">-</div></div>
 <div class="item"><div class="k">客户端 / 空闲内存</div><div class="v" id="mem">- / -</div></div>
 </div>
@@ -135,6 +135,9 @@ button.warn{background:#b45309}
 <div><label>归零后换向等待 ms</label><input id="rev_wait_ms" type="number" min="50" max="5000"></div>
 <div><label>最大占空比 %</label><input id="duty_limit_pct" type="number" min="1" max="100"></div>
 <div><label>松手对称判据 ADC 码</label><input id="symmetry_diff" type="number" min="1" max="500"></div>
+<div><label>点动缓上升 ms (0→最高速)</label><input id="jog_up_ms" type="number" min="100" max="3000"></div>
+<div><label>点动缓下降 ms (最高速→0)</label><input id="jog_down_ms" type="number" min="100" max="3000"></div>
+<div><label>点动最高占空比 % (固定低速上限)</label><input id="jog_duty_max_pct" type="number" min="5" max="50"></div>
 <div><label>过流保护 0=关 1=开</label><input id="current_protect" type="number" min="0" max="1"></div>
 <div><label>过流阈值 IS ADC 码</label><input id="is_overload_code" type="number" min="1" max="4095"></div>
 </div>
@@ -189,6 +192,9 @@ function applyCfg(c){
   el('rev_wait_ms').value = c.rev_wait_ms;
   el('duty_limit_pct').value = Math.round(c.duty_limit / 100);
   el('symmetry_diff').value = c.symmetry_diff;
+  el('jog_up_ms').value = c.jog_up_ms;
+  el('jog_down_ms').value = c.jog_down_ms;
+  el('jog_duty_max_pct').value = Math.round(c.jog_duty_max / 100);
   el('current_protect').value = c.current_protect;
   el('is_overload_code').value = c.is_overload_code;
 }
@@ -229,9 +235,9 @@ function startSse(token){
       el('batt_state').textContent = '静置 ' + (s.rest_ms / 1000).toFixed(1) + 's';
     }
     el('sag').textContent = s.sag_mv + ' mV / ' + Math.round(s.cur_ma) + ' mA';
-    el('adc').textContent = s.adc_fwd + ' / ' + s.adc_rev;
+    el('adc').textContent = s.adc_fwd + ' / ' + s.adc_rev + ' (' + s.adc_fwd_mv + ' / ' + s.adc_rev_mv + ' mV)';
     el('rel').textContent = s.rel;
-    el('is').textContent = s.is;
+    el('is').textContent = s.is + ' (' + s.is_mv + ' mV)';
     if (s.brake_req){
       el('brake').textContent = '是 (急减速)';
     } else {
@@ -270,6 +276,9 @@ el('btn_save').onclick = function(){
     rev_wait_ms: Number(el('rev_wait_ms').value),
     duty_limit: Number(el('duty_limit_pct').value) * 100,
     symmetry_diff: Number(el('symmetry_diff').value),
+    jog_up_ms: Number(el('jog_up_ms').value),
+    jog_down_ms: Number(el('jog_down_ms').value),
+    jog_duty_max: Number(el('jog_duty_max_pct').value) * 100,
     current_protect: Number(el('current_protect').value),
     is_overload_code: Number(el('is_overload_code').value)
   };

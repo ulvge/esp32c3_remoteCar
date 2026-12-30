@@ -40,15 +40,12 @@ static u32 g_last_ms = 0;
 static u8  g_init = 0;
 static u8  g_anchor_logged = 0;
 
-/* ADC 码 -> 电池电压 mV, 全项目统一使用此函数 */
+/* ADC 码 -> 电池电压 mV, 全项目统一使用此函数, 换算参数取自电池通道配置 */
 u16 battery_adc_to_mv(u16 code)
 {
-    u32 mv;
+    AdcChannel *ch = &g_adc_channels[ADC_CH_BATTERY_VOLTAGE];
 
-    mv = (u32)code * ADC_VREF_MV * (DIVIDER_TOP_K + DIVIDER_BOT_K)
-         / DIVIDER_BOT_K / ADC_MAX_CODE;
-    mv = mv * BATT_VOLT_CALIB_PCT / 100;
-    return (u16)mv;
+    return adc_raw_to_mv(code, ch->divider_top_k, ch->divider_bot_k, ch->calib_pct);
 }
 
 /* OCV -> 电量 0~1000 (0.0%~100.0%), 分段线性插值 */
@@ -227,9 +224,9 @@ void battery_tick(void)
     u16 soc_raw;
     u32 cur_ma;
 
-    if (g_adc_batt < 100)
+    if (g_adc_batt < BATT_ADC_VALID_CODE)
     {
-        return;                       /* ADC 尚未采到有效值 */
+        return;                       /* ADC 尚未采到有效值 (约 3.0V) */
     }
     if (!g_init)
     {

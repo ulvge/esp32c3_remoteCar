@@ -49,6 +49,30 @@ static void config_apply_steps(void)
     {
         cfg.symmetry_diff = 500;
     }
+    if (cfg.jog_up_ms < 100)
+    {
+        cfg.jog_up_ms = 100;
+    }
+    if (cfg.jog_up_ms > 3000)
+    {
+        cfg.jog_up_ms = 3000;
+    }
+    if (cfg.jog_down_ms < 100)
+    {
+        cfg.jog_down_ms = 100;
+    }
+    if (cfg.jog_down_ms > 3000)
+    {
+        cfg.jog_down_ms = 3000;
+    }
+    if (cfg.jog_duty_max < 500)
+    {
+        cfg.jog_duty_max = 500;
+    }
+    if (cfg.jog_duty_max > 5000)
+    {
+        cfg.jog_duty_max = 5000;
+    }
     if (cfg.current_protect > 1)
     {
         cfg.current_protect = 0;
@@ -67,6 +91,9 @@ void config_set_default(void)
     cfg.duty_limit = DUTY_LIMIT_DEFAULT;
     cfg.symmetry_diff = SYMMETRY_DIFF_DEFAULT;
     cfg.is_overload_code = IS_OVERLOAD_CODE_DEFAULT;
+    cfg.jog_up_ms = JOG_RAMP_UP_MS_DEFAULT;
+    cfg.jog_down_ms = JOG_RAMP_DOWN_MS_DEFAULT;
+    cfg.jog_duty_max = JOG_DUTY_MAX_DEFAULT;
     cfg.current_protect = CURRENT_PROTECT_ENABLE_DEFAULT;
     config_apply_steps();
 }
@@ -91,6 +118,9 @@ void config_load(void)
         cfg.duty_limit = prefs.getUShort("duty_limit", DUTY_LIMIT_DEFAULT);
         cfg.symmetry_diff = prefs.getUShort("symmetry_diff", SYMMETRY_DIFF_DEFAULT);
         cfg.is_overload_code = prefs.getUShort("is_overload_code", IS_OVERLOAD_CODE_DEFAULT);
+        cfg.jog_up_ms = prefs.getUShort("jog_up_ms", JOG_RAMP_UP_MS_DEFAULT);
+        cfg.jog_down_ms = prefs.getUShort("jog_down_ms", JOG_RAMP_DOWN_MS_DEFAULT);
+        cfg.jog_duty_max = prefs.getUShort("jog_duty_max", JOG_DUTY_MAX_DEFAULT);
         cfg.current_protect = prefs.getUChar("current_protect", CURRENT_PROTECT_ENABLE_DEFAULT);
         prefs.end();
         config_apply_steps();
@@ -125,6 +155,9 @@ void config_save(void)
     prefs.putUShort("duty_limit", cfg.duty_limit);
     prefs.putUShort("symmetry_diff", cfg.symmetry_diff);
     prefs.putUShort("is_overload_code", cfg.is_overload_code);
+    prefs.putUShort("jog_up_ms", cfg.jog_up_ms);
+    prefs.putUShort("jog_down_ms", cfg.jog_down_ms);
+    prefs.putUShort("jog_duty_max", cfg.jog_duty_max);
     prefs.putUChar("current_protect", cfg.current_protect);
     prefs.end();
 }

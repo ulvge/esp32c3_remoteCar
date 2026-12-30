@@ -14,8 +14,8 @@ typedef unsigned long  u32;
 /*========================================================================
  * 一、WiFi / OTA / 网页服务参数
  *========================================================================*/
-#define WIFI_AP_SSID            "RC-CAR-SOFTSTART"
-#define WIFI_AP_PASS            "12345678"       /* 至少 8 位; 留空则为开放网络 */
+#define WIFI_AP_SSID            "jiajia"
+#define WIFI_AP_PASS            "123456780"       /* 至少 8 位; 留空则为开放网络 */
 #define WIFI_AP_CHANNEL         1
 #define WIFI_AP_MAX_CLIENT      4
 #define WIFI_AP_IP              IPAddress(192, 168, 4, 1)
@@ -66,10 +66,11 @@ typedef unsigned long  u32;
 #define CMD_DEBOUNCE_MS             10           /* 指令防抖, 防遥控抖动; 兼顾极短点按 */
 
 /* 极短点按(点动)补偿: 缓加速下短按占空比太低无法起步, 松手时补一个最小可动脉冲 */
-#define JOG_COMPENSATE_ENABLE       1            /* 1=启用点动补偿 */
+#define JOG_COMPENSATE_ENABLE       1            /* 1=启用点动微调: 短按后低速走约 2 秒再停 */
 #define JOG_MAX_HOLD_MS             180          /* 按住短于此值视为点动 */
-#define JOG_MIN_DUTY                1500UL       /* 点动最小占空比 15%, 需现场微调 */
-#define JOG_HOLD_MS                 60           /* 点动脉冲保持时间 */
+#define JOG_RAMP_UP_MS_DEFAULT      1000UL       /* 点动 0 -> 最高速 缓上升时间 ms */
+#define JOG_RAMP_DOWN_MS_DEFAULT    1000UL       /* 点动 最高速 -> 0 缓下降时间 ms */
+#define JOG_DUTY_MAX_DEFAULT        2500UL       /* 点动最高占空比 25% (约最低速 1 档典型值的 3/4), 固定不随档位变化 */
 
 /* 特殊场景开关: 默认关闭的项需现场实测确认后再启用 */
 #define FAULT_REQUIRE_RELEASE_ENABLE 1           /* 过流故障恢复后须松手一次才允许起步 */
@@ -95,12 +96,42 @@ typedef unsigned long  u32;
 #define ADC_MAX_CODE            4095UL           /* 12 位 ADC 满码 */
 #define ADC_FULL_DUTY_CODE      ((u32)ADC_MAX_CODE * BOARD_VOLT_MV * DIVIDER_BOT_K \
                                  / (DIVIDER_TOP_K + DIVIDER_BOT_K) / ADC_VREF_MV)  /* 约 1445 */
+#define BATT_ADC_VALID_MV       3000UL           /* 电池 ADC 有效门槛 mV, 仅判断采样是否建立, 不是欠压阈值 */
+#define BATT_ADC_VALID_CODE     ((u32)BATT_ADC_VALID_MV * ADC_MAX_CODE * DIVIDER_BOT_K \
+                                 / (ADC_VREF_MV * (DIVIDER_TOP_K + DIVIDER_BOT_K)))  /* 约 338 码 */
 
 #define SYMMETRY_DIFF_DEFAULT   40               /* M+/M- 差值小于此值判松手, 约 3% 占空比 */
-#define ADC_SAMPLE_INTERVAL_MS  5                /* 4 通道轮询周期, 缩短以捕获点按 */
-#define ADC_SAMPLE_AVG          2                /* 每通道连续采样次数取平均 */
-#define ADC_FILTER_SHIFT        1                /* 一阶滤波: new = (old + raw)/2, τ≈7ms */
+#define ADC_SAMPLE_INTERVAL_MS  5                /* 电池估算刷新周期 ms */
+#define ADC_SAMPLE_COUNT        2                /* 每通道采样次数, 也是 raw[] 数组长度; 结构体数组长度必须用编译期宏 */
+#define ADC_FILTER_SHIFT        1                /* 配置数组默认: 一阶滤波 new = (old + avg)/2 */
 #define TARGET_FROM_ADC(code, full_code) ((u32)(code) * DUTY_SCALE / (full_code))
+
+/*========================================================================
+ * 五之二、ADC 通道结构体与配置
+ *   raw[] = 每次大循环采 1 次后移位保存的最近 N 次采样, 长度由 ADC_SAMPLE_COUNT 宏定义;
+ *           raw[0] 兼作当前有效码值 (raw[] 平均 + 一阶滤波后的结果)
+ *   human = 由 raw[0] 换算的实际电压 mV (整数, 无小数)
+ *   filter_shift 可按通道分别配置滤波次数
+ *========================================================================*/
+#define ADC_ATTENUATION_DEFAULT ADC_11db
+
+typedef enum {
+    ADC_CH_RECEIVER_M_PLUS = 0,
+    ADC_CH_RECEIVER_M_MINUS,
+    ADC_CH_BTS7960_CURRENT_SENSE,
+    ADC_CH_BATTERY_VOLTAGE,
+    ADC_CH_COUNT
+} AdcChannelId;
+
+typedef struct {
+    u8  pin;                            /* GPIO 引脚 */
+    volatile u16 raw[ADC_SAMPLE_COUNT]; /* 每次大循环采 1 次移位保存; raw[0] 为当前有效码值 */
+    volatile u16 human;                 /* 换算后的电压 mV, 整数无小数 */
+    u8  filter_shift;                   /* 一阶低通滤波次数: new=(old*(2^n-1)+avg)>>n */
+    u16 divider_top_k;                  /* 分压上臂 kΩ */
+    u16 divider_bot_k;                  /* 分压下臂 kΩ */
+    u16 calib_pct;                      /* 电压读数校准 %, 默认 100 */
+} AdcChannel;
 
 /*========================================================================
  * 六、电流保护默认参数 (BTS7960 IS 脚, 未接线时保持关闭)
@@ -189,7 +220,7 @@ typedef unsigned long  u32;
 #define LOG_BUF_LINES           60               /* 网页可回溯的历史日志条数 */
 #define LOG_LINE_LEN            128
 #define CONFIG_NVS_NAMESPACE    "rc_car_cfg"     /* NVS 命名空间 (最多 15 字符) */
-#define CONFIG_VERSION          6                /* 参数结构版本, 变更时递增并重新初始化 */
+#define CONFIG_VERSION          8                /* 参数结构版本, 变更时递增并重新初始化 */
 
 /*========================================================================
  * 八、命令与状态枚举
@@ -219,6 +250,9 @@ typedef struct {
     u16 duty_limit;
     u16 symmetry_diff;
     u16 is_overload_code;
+    u16 jog_up_ms;
+    u16 jog_down_ms;
+    u16 jog_duty_max;
     u8  current_protect;
 } Config;
 

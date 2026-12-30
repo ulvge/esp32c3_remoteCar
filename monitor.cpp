@@ -153,7 +153,8 @@ static size_t sse_send_status(WiFiClient &client)
                          "{\"run_ms\":%lu,\"state\":%u,\"state_name\":\"%s\","
                          "\"dir\":%u,\"dir_name\":\"%s\",\"duty\":%lu.%02lu,"
                          "\"target\":%lu.%02lu,\"adc_fwd\":%u,\"adc_rev\":%u,"
-                         "\"rel\":%u,\"is\":%u,"
+                         "\"adc_fwd_mv\":%u,\"adc_rev_mv\":%u,"
+                         "\"rel\":%u,\"is\":%u,\"is_mv\":%u,\"adc_batt\":%u,"
                          "\"batt_mv\":%u,\"soc\":%u.%u,\"ocv_mv\":%u,\"sag_mv\":%u,"
                          "\"cur_ma\":%lu,\"r_mohm\":%u,\"rest_ms\":%u,"
                          "\"batt_loaded\":%u,\"batt_charging\":%u,"
@@ -168,7 +169,11 @@ static size_t sse_send_status(WiFiClient &client)
                          (unsigned long)duty_int, (unsigned long)duty_frac,
                          (unsigned long)target_int, (unsigned long)target_frac,
                          (unsigned)g_adc_fwd, (unsigned)g_adc_rev,
+                         (unsigned)g_adc_channels[ADC_CH_RECEIVER_M_PLUS].human,
+                         (unsigned)g_adc_channels[ADC_CH_RECEIVER_M_MINUS].human,
                          (unsigned)g_release_level, (unsigned)g_adc_is,
+                         (unsigned)g_adc_channels[ADC_CH_BTS7960_CURRENT_SENSE].human,
+                         (unsigned)g_adc_batt,
                          (unsigned)g_batt_mv,
                          (unsigned)(g_batt_soc_x10 / 10), (unsigned)(g_batt_soc_x10 % 10),
                          (unsigned)g_batt_ocv_mv, (unsigned)g_batt_sag_mv,
@@ -360,8 +365,12 @@ static void handle_status(void)
     out += "\"duty\":" + String(duty_int) + "." + String(duty_frac) + ",";
     out += "\"adc_fwd\":" + String(g_adc_fwd) + ",";
     out += "\"adc_rev\":" + String(g_adc_rev) + ",";
+    out += "\"adc_fwd_mv\":" + String(g_adc_channels[ADC_CH_RECEIVER_M_PLUS].human) + ",";
+    out += "\"adc_rev_mv\":" + String(g_adc_channels[ADC_CH_RECEIVER_M_MINUS].human) + ",";
     out += "\"rel\":" + String(g_release_level) + ",";
     out += "\"is\":" + String(g_adc_is) + ",";
+    out += "\"is_mv\":" + String(g_adc_channels[ADC_CH_BTS7960_CURRENT_SENSE].human) + ",";
+    out += "\"adc_batt\":" + String(g_adc_batt) + ",";
     out += "\"batt_mv\":" + String(g_batt_mv) + ",";
     out += "\"soc\":" + String(g_batt_soc_x10 / 10) + "." + String(g_batt_soc_x10 % 10) + ",";
     out += "\"ocv_mv\":" + String(g_batt_ocv_mv) + ",";
@@ -392,6 +401,9 @@ static void handle_config_get(void)
     out += "\"rev_wait_ms\":" + String(cfg.rev_wait_ms) + ",";
     out += "\"duty_limit\":" + String(cfg.duty_limit) + ",";
     out += "\"symmetry_diff\":" + String(cfg.symmetry_diff) + ",";
+    out += "\"jog_up_ms\":" + String(cfg.jog_up_ms) + ",";
+    out += "\"jog_down_ms\":" + String(cfg.jog_down_ms) + ",";
+    out += "\"jog_duty_max\":" + String(cfg.jog_duty_max) + ",";
     out += "\"current_protect\":" + String(cfg.current_protect) + ",";
     out += "\"is_overload_code\":" + String(cfg.is_overload_code);
     out += "}";
@@ -429,6 +441,15 @@ static void handle_config_save(void)
     idx = body.indexOf("\"symmetry_diff\"");
     if (idx >= 0) cfg.symmetry_diff = (u16)atol(body.c_str() + idx + 16);
 
+    idx = body.indexOf("\"jog_up_ms\"");
+    if (idx >= 0) cfg.jog_up_ms = (u16)atol(body.c_str() + idx + 12);
+
+    idx = body.indexOf("\"jog_down_ms\"");
+    if (idx >= 0) cfg.jog_down_ms = (u16)atol(body.c_str() + idx + 14);
+
+    idx = body.indexOf("\"jog_duty_max\"");
+    if (idx >= 0) cfg.jog_duty_max = (u16)atol(body.c_str() + idx + 15);
+
     idx = body.indexOf("\"current_protect\"");
     if (idx >= 0) cfg.current_protect = (u8)atoi(body.c_str() + idx + 18);
 
@@ -436,9 +457,10 @@ static void handle_config_save(void)
     if (idx >= 0) cfg.is_overload_code = (u16)atol(body.c_str() + idx + 19);
 
     config_save();
-    log_printf("Config saved: acc=%u dec=%u brk=%u wait=%u lim=%u sym=%u cp=%u is=%u",
+    log_printf("Config saved: acc=%u dec=%u brk=%u wait=%u lim=%u sym=%u jog=%u/%u/%u cp=%u is=%u",
                cfg.accel_ms, cfg.decel_ms, cfg.brake_decel_ms, cfg.rev_wait_ms,
-               cfg.duty_limit, cfg.symmetry_diff, cfg.current_protect, cfg.is_overload_code);
+               cfg.duty_limit, cfg.symmetry_diff, cfg.jog_up_ms, cfg.jog_down_ms,
+               cfg.jog_duty_max, cfg.current_protect, cfg.is_overload_code);
     server.send(200, "text/plain; charset=utf-8", "参数已保存并生效");
 }
 
