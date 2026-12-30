@@ -3,6 +3,8 @@
  *========================================================================*/
 #include "motor.h"
 #include "logger.h"
+#include "gear.h"
+#include "battery.h"
 
 volatile u16 g_adc_fwd  = 0;
 volatile u16 g_adc_rev  = 0;
@@ -20,12 +22,22 @@ volatile u16 g_wait_ms    = 0;
 volatile u16 g_fault_ms   = 0;
 volatile u8  g_release_level = 0;
 volatile u8  g_ota_lock   = 0;
+volatile u8  g_brake_request = 0;
+volatile u8  g_fault_need_release = 0;
+volatile u16 g_cmd_src_duty = 0;
 
 u32 g_ota_lock_until = 0;
 
 static u32 g_accel_step = DUTY_SCALE / ACCEL_TIME_MS_DEFAULT;
 static u32 g_decel_step = DUTY_SCALE / DECEL_TIME_MS_DEFAULT;
-static u32 g_rev_decel_step = DUTY_SCALE / REVERSE_DECEL_MS_DEFAULT;
+static u32 g_brake_decel_step = DUTY_SCALE / BRAKE_DECEL_MS_DEFAULT;
+#if DUAL_HIGH_FAULT_ENABLE
+static u8  g_input_fault = 0;
+static u8  g_release_seen = 0;
+#endif
+static u16 g_cmd_hold_ms = 0;
+static u8  g_jog_pending = 0;
+static u16 g_jog_hold_ms = 0;
 static u32 g_sm_last_ms = 0;
 static u32 g_adc_last_ms = 0;
 
@@ -152,7 +164,29 @@ static void parse_command(void)
     u16 diff;
     u16 high;
     u32 target;
+    u32 full_code;
+    u16 src_duty = 0;
     u8  new_cmd;
+
+#if DUAL_HIGH_FAULT_ENABLE
+    /* 已确认松手为低电平后, 两路同时为高可判为接收板异常或接线错误 */
+    if (g_release_seen && g_release_level < DUAL_HIGH_ADC_CODE
+        && g_adc_fwd > DUAL_HIGH_ADC_CODE && g_adc_rev > DUAL_HIGH_ADC_CODE)
+    {
+        g_input_fault = 1;
+        return;
+    }
+#endif
+
+    full_code = ADC_FULL_DUTY_CODE;
+#if DYNAMIC_FULL_DUTY_ENABLE
+    /* M+/M- 与电池走相同分压, 满占空比时高边码值接近电池采样码值;
+       电池带载下垂时两者同比例下降, 比值仍然准确 */
+    if (g_adc_batt > 300)
+    {
+        full_code = (u32)g_adc_batt * RECEIVER_OUTPUT_LOSS_PCT / 100;
+    }
+#endif
 
     if (g_adc_fwd > g_adc_rev)
     {
@@ -167,6 +201,9 @@ static void parse_command(void)
     {
         new_cmd = CMD_STOP;
         target = 0;
+#if DUAL_HIGH_FAULT_ENABLE
+        g_release_seen = 1;
+#endif
 
         /* 记录松手时的实际对称电平, 供网页确认现场是 0/0 还是 12/12 */
         if (g_adc_fwd > g_adc_rev)
@@ -182,7 +219,8 @@ static void parse_command(void)
     {
         new_cmd = CMD_FWD;
         high = g_adc_fwd;
-        target = TARGET_FROM_ADC(high);
+        target = TARGET_FROM_ADC(high, full_code);
+        src_duty = (u16)target;
         if (target > cfg.duty_limit)
         {
             target = cfg.duty_limit;
@@ -192,7 +230,8 @@ static void parse_command(void)
     {
         new_cmd = CMD_REV;
         high = g_adc_rev;
-        target = TARGET_FROM_ADC(high);
+        target = TARGET_FROM_ADC(high, full_code);
+        src_duty = (u16)target;
         if (target > cfg.duty_limit)
         {
             target = cfg.duty_limit;
@@ -214,8 +253,29 @@ static void parse_command(void)
 
     if (g_cmd_count >= CMD_DEBOUNCE_MS)
     {
+#if JOG_COMPENSATE_ENABLE
+        /* 短按松手: 缓加速下占空比还太低, 标记补一个最小可动脉冲 */
+        if (g_cmd_stable != CMD_STOP && new_cmd == CMD_STOP)
+        {
+            if (g_cmd_hold_ms > 0 && g_cmd_hold_ms <= JOG_MAX_HOLD_MS
+                && g_duty < JOG_MIN_DUTY)
+            {
+                g_jog_pending = 1;
+                g_jog_hold_ms = 0;
+            }
+        }
+#endif
+        if (g_cmd_stable == CMD_STOP && new_cmd != CMD_STOP)
+        {
+            g_cmd_hold_ms = 0;        /* 新一次按下, 重新开始计时 */
+        }
+        if (new_cmd != CMD_STOP)
+        {
+            g_jog_pending = 0;        /* 又按方向键, 取消未完成的点动补偿 */
+        }
         g_cmd_stable = new_cmd;
         g_target = target;
+        g_cmd_src_duty = src_duty;
     }
 }
 
@@ -228,6 +288,8 @@ static void state_machine_1ms(void)
 
     if (g_ota_lock)
     {
+        g_jog_pending = 0;
+        g_cmd_hold_ms = 0;
         motor_stop_output();
         return;
     }
@@ -239,15 +301,29 @@ static void state_machine_1ms(void)
         if (g_wait_ms > 0)
         {
             g_wait_ms--;
+            return;
         }
-        else
+#if FAULT_REQUIRE_RELEASE_ENABLE
+        /* 故障后若遥控仍按住, 等松手一次再恢复, 避免反复堵转冲击 */
+        if (g_fault_need_release)
         {
-            g_state = ST_STOP;
-            g_duty = 0;
-            g_fault_ms = 0;
-            motor_enable_driver();
-            log_printf("Fault cleared, driver enabled");
+            parse_command();
+            if (g_cmd_stable != CMD_STOP || g_brake_request)
+            {
+                return;
+            }
+            g_fault_need_release = 0;
         }
+#endif
+        g_state = ST_STOP;
+        g_duty = 0;
+        g_target = 0;
+        g_brake_request = 0;
+        g_jog_pending = 0;
+        g_cmd_hold_ms = 0;
+        g_fault_ms = 0;
+        motor_enable_driver();
+        log_printf("Fault cleared, driver enabled");
         return;
     }
 
@@ -264,6 +340,8 @@ static void state_machine_1ms(void)
             {
                 g_state = ST_FAULT;
                 g_wait_ms = FAULT_LOCK_MS;
+                g_fault_need_release = 1;
+                g_brake_request = 0;
                 digitalWrite(PIN_BTS7960_ENABLE, LOW);
                 motor_stop_output();
                 log_printf("Overcurrent! IS=%u limit=%u", g_adc_is, cfg.is_overload_code);
@@ -276,13 +354,58 @@ static void state_machine_1ms(void)
         }
     }
 
-    /* 3. 解析指令与防抖 */
+    /* 3. 解析指令与防抖, 并同步遥控档位 */
     parse_command();
+    gear_update(g_cmd_stable, g_cmd_src_duty);
     old_state = g_state;
+
+    /* 统计方向键按住时长, 用于识别极短点按 */
+    if (g_cmd_stable != CMD_STOP)
+    {
+        if (g_cmd_hold_ms < 1000)
+        {
+            g_cmd_hold_ms++;
+        }
+    }
+
+#if DUAL_HIGH_FAULT_ENABLE
+    if (g_input_fault)
+    {
+        g_input_fault = 0;
+        g_state = ST_FAULT;
+        g_wait_ms = FAULT_LOCK_MS;
+        g_brake_request = 0;
+        digitalWrite(PIN_BTS7960_ENABLE, LOW);
+        motor_stop_output();
+        log_printf("Input fault: M+ and M- both high");
+        return;
+    }
+#endif
+
+#if BATTERY_PROTECT_ENABLE
+    {
+        u16 batt_mv = battery_adc_to_mv(g_adc_batt);
+        /* 用 OCV 判断欠压更稳, 避免带载压降误触发 */
+        if (g_adc_batt > 300 && (g_batt_ocv_mv < BATTERY_LOW_MV || batt_mv > BATTERY_HIGH_MV))
+        {
+            g_state = ST_FAULT;
+            g_wait_ms = FAULT_LOCK_MS;
+            g_fault_need_release = 1;
+            g_brake_request = 0;
+            digitalWrite(PIN_BTS7960_ENABLE, LOW);
+            motor_stop_output();
+            log_printf("Battery out of range: batt=%u mV ocv=%u mV",
+                       (unsigned)batt_mv, (unsigned)g_batt_ocv_mv);
+            return;
+        }
+    }
+#endif
 
     /* 4. 换向等待: 归零后保持关断, 计时到再切换方向 */
     if (g_state == ST_REV_WAIT)
     {
+        g_brake_request = 0;
+
         if (g_cmd_stable == CMD_STOP)
         {
             g_state = ST_STOP;
@@ -305,9 +428,34 @@ static void state_machine_1ms(void)
         return;
     }
 
-    /* 5. 松手: 缓降到 0, 之后两路 PWM=0 自由滑行 */
+    /* 5. 点动补偿: 短按松手后抬到最小可动占空比保持片刻, 再转慢减速 */
+    if (g_jog_pending)
+    {
+        if (g_duty < JOG_MIN_DUTY)
+        {
+            if (cfg.duty_limit < JOG_MIN_DUTY)
+            {
+                g_duty = cfg.duty_limit;
+            }
+            else
+            {
+                g_duty = JOG_MIN_DUTY;
+            }
+        }
+        if (g_jog_hold_ms < JOG_HOLD_MS)
+        {
+            g_jog_hold_ms++;
+            g_state = ST_JOG;
+            pwm_apply_output();
+            return;
+        }
+        g_jog_pending = 0;
+    }
+
+    /* 6. 松手: 缓降到 0, 之后两路 PWM=0 自由滑行 */
     if (g_cmd_stable == CMD_STOP)
     {
+        g_brake_request = 0;
         if (g_duty > 0)
         {
             if (g_duty > g_decel_step)
@@ -333,9 +481,10 @@ static void state_machine_1ms(void)
         return;
     }
 
-    /* 6. 从静止起步: 不需要换向等待 */
+    /* 7. 从静止起步: 不需要换向等待 */
     if (g_state == ST_STOP)
     {
+        g_brake_request = 0;
         g_dir = g_cmd_stable;
         g_duty = DUTY_START_KICK;
         g_state = ST_ACCEL;
@@ -351,20 +500,22 @@ static void state_machine_1ms(void)
         return;
     }
 
-    /* 7. 方向与当前输出相反: 先按较快斜率归零, 再进入换向等待 */
+    /* 8. 运动中按后退(前方危险): 急减速归零, 绝不反接制动; 归零等待后再反向 */
     if (g_cmd_stable != g_dir)
     {
+        g_brake_request = 1;
+
         if (g_duty > 0)
         {
-            if (g_duty > g_rev_decel_step)
+            if (g_duty > g_brake_decel_step)
             {
-                g_duty = g_duty - g_rev_decel_step;
+                g_duty = g_duty - g_brake_decel_step;
             }
             else
             {
                 g_duty = 0;
             }
-            g_state = ST_REV_PREPARE;
+            g_state = ST_BRAKE_DECEL;
         }
         else
         {
@@ -380,11 +531,24 @@ static void state_machine_1ms(void)
         else
         {
             pwm_apply_output();
+            if (old_state != ST_BRAKE_DECEL)
+            {
+                if (g_cmd_stable == CMD_REV)
+                {
+                    log_printf("Brake decel FWD->REV, duty=%u%%", (unsigned)(g_duty / 100));
+                }
+                else
+                {
+                    log_printf("Brake decel REV->FWD, duty=%u%%", (unsigned)(g_duty / 100));
+                }
+            }
         }
         return;
     }
 
-    /* 8. 同向运行: 按斜坡趋近目标占空比 */
+    /* 9. 同向运行: 按斜坡趋近目标占空比 */
+    g_brake_request = 0;
+
     if (g_duty < g_target)
     {
         g_duty = g_duty + g_accel_step;
@@ -409,6 +573,11 @@ static void state_machine_1ms(void)
     else
     {
         g_state = ST_RUN;
+    }
+
+    if (g_duty == 0 && g_target == 0)
+    {
+        g_state = ST_STOP;
     }
 
     pwm_apply_output();
@@ -436,15 +605,25 @@ static void state_machine_tick(void)
  *========================================================================*/
 void motor_refresh_steps(void)
 {
-    g_accel_step = DUTY_SCALE / cfg.accel_ms;
-    g_decel_step = DUTY_SCALE / cfg.decel_ms;
-    g_rev_decel_step = DUTY_SCALE / cfg.rev_decel_ms;
+    u16 accel_ms = gear_get_accel_ms();
+    u16 decel_ms = gear_get_decel_ms();
+
+    g_accel_step = DUTY_SCALE / accel_ms;
+    g_decel_step = DUTY_SCALE / decel_ms;
+    g_brake_decel_step = DUTY_SCALE / cfg.brake_decel_ms;
 }
 
 void motor_ota_lock(void)
 {
     g_ota_lock = 1;
     g_ota_lock_until = millis() + OTA_PREPARE_LOCK_MS;
+    g_duty = 0;
+    g_target = 0;
+    g_state = ST_STOP;
+    g_brake_request = 0;
+    g_jog_pending = 0;
+    g_cmd_hold_ms = 0;
+    g_fault_need_release = 0;
     motor_stop_output();
 }
 
@@ -468,6 +647,7 @@ void motor_tick(void)
     {
         g_adc_last_ms = now;
         adc_sample_all();
+        battery_tick();
     }
 
     if (g_ota_lock && now > g_ota_lock_until)

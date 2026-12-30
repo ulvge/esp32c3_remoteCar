@@ -3,6 +3,8 @@
  *========================================================================*/
 #include "monitor.h"
 #include "motor.h"
+#include "battery.h"
+#include "gear.h"
 #include "logger.h"
 #include "web_page.h"
 #include <WiFi.h>
@@ -49,8 +51,8 @@ static size_t sse_send_status(WiFiClient &client)
     u32 duty_frac = g_duty % 100;
     u32 target_int = g_target / 100;
     u32 target_frac = g_target % 100;
-    u32 batt_mv = (u32)g_adc_batt * ADC_VREF_MV * (DIVIDER_TOP_K + DIVIDER_BOT_K)
-                  / DIVIDER_BOT_K / ADC_MAX_CODE;
+    u32 src_int = g_gear_src_duty / 100;
+    u32 src_frac = g_gear_src_duty % 100;
     const char *dir_name = "STOP";
 
     if (g_cmd_stable == CMD_FWD)
@@ -66,9 +68,15 @@ static size_t sse_send_status(WiFiClient &client)
                          "{\"run_ms\":%lu,\"state\":%u,\"state_name\":\"%s\","
                          "\"dir\":%u,\"dir_name\":\"%s\",\"duty\":%lu.%02lu,"
                          "\"target\":%lu.%02lu,\"adc_fwd\":%u,\"adc_rev\":%u,"
-                         "\"rel\":%u,\"is\":%u,\"batt_mv\":%lu,"
+                         "\"rel\":%u,\"is\":%u,"
+                         "\"batt_mv\":%u,\"soc\":%u.%u,\"ocv_mv\":%u,\"sag_mv\":%u,"
+                         "\"cur_ma\":%lu,\"r_mohm\":%u,\"rest_ms\":%u,"
+                         "\"batt_loaded\":%u,\"batt_charging\":%u,"
+                         "\"gear\":%u,\"src_duty\":%lu.%02lu,"
+                         "\"gear_accel_ms\":%u,\"gear_decel_ms\":%u,"
+                         "\"gear_learn_active\":%u,\"gear_learn_count\":%u,"
                          "\"heap\":%u,\"clients\":%u,\"ota_lock\":%u,"
-                         "\"accel_ms\":%u,\"decel_ms\":%u}\n\n",
+                         "\"brake_req\":%u,\"accel_ms\":%u,\"decel_ms\":%u}\n\n",
                          (unsigned long)millis(),
                          (unsigned)g_state, state_name[g_state],
                          (unsigned)g_dir, dir_name,
@@ -76,10 +84,20 @@ static size_t sse_send_status(WiFiClient &client)
                          (unsigned long)target_int, (unsigned long)target_frac,
                          (unsigned)g_adc_fwd, (unsigned)g_adc_rev,
                          (unsigned)g_release_level, (unsigned)g_adc_is,
-                         (unsigned long)batt_mv,
+                         (unsigned)g_batt_mv,
+                         (unsigned)(g_batt_soc_x10 / 10), (unsigned)(g_batt_soc_x10 % 10),
+                         (unsigned)g_batt_ocv_mv, (unsigned)g_batt_sag_mv,
+                         (unsigned long)g_batt_current_ma,
+                         (unsigned)g_batt_r_mohm, (unsigned)g_batt_rest_ms,
+                         (unsigned)g_batt_loaded, (unsigned)g_batt_charging,
+                         (unsigned)g_gear_current,
+                         (unsigned long)src_int, (unsigned long)src_frac,
+                         (unsigned)gear_get_accel_ms(), (unsigned)gear_get_decel_ms(),
+                         (unsigned)g_gear_learn_active, (unsigned)g_gear_learn_count,
                          (unsigned)ESP.getFreeHeap(),
                          (unsigned)WiFi.softAPgetStationNum(),
                          (unsigned)g_ota_lock,
+                         (unsigned)g_brake_request,
                          (unsigned)cfg.accel_ms, (unsigned)cfg.decel_ms);
 }
 
@@ -179,6 +197,7 @@ static void handle_root(void)
     String html = FPSTR(INDEX_HTML);
 
     html.replace("__SSE_PORT__", String(SSE_PORT));
+    html.replace("__GEAR_COUNT__", String(GEAR_COUNT));
     server.send(200, "text/html; charset=utf-8", html);
 }
 
@@ -186,8 +205,6 @@ static void handle_status(void)
 {
     u32 duty_int = g_duty / 100;
     u32 duty_frac = g_duty % 100;
-    u32 batt_mv = (u32)g_adc_batt * ADC_VREF_MV * (DIVIDER_TOP_K + DIVIDER_BOT_K)
-                  / DIVIDER_BOT_K / ADC_MAX_CODE;
     String out;
 
     out = "{";
@@ -198,7 +215,13 @@ static void handle_status(void)
     out += "\"adc_rev\":" + String(g_adc_rev) + ",";
     out += "\"rel\":" + String(g_release_level) + ",";
     out += "\"is\":" + String(g_adc_is) + ",";
-    out += "\"batt_mv\":" + String(batt_mv) + ",";
+    out += "\"batt_mv\":" + String(g_batt_mv) + ",";
+    out += "\"soc\":" + String(g_batt_soc_x10 / 10) + "." + String(g_batt_soc_x10 % 10) + ",";
+    out += "\"ocv_mv\":" + String(g_batt_ocv_mv) + ",";
+    out += "\"batt_loaded\":" + String(g_batt_loaded) + ",";
+    out += "\"batt_charging\":" + String(g_batt_charging) + ",";
+    out += "\"gear\":" + String(g_gear_current) + ",";
+    out += "\"src_duty\":" + String(g_gear_src_duty / 100) + "." + String(g_gear_src_duty % 100) + ",";
     out += "\"ota_lock\":" + String(g_ota_lock);
     out += "}";
 
@@ -212,7 +235,7 @@ static void handle_config_get(void)
     out = "{";
     out += "\"accel_ms\":" + String(cfg.accel_ms) + ",";
     out += "\"decel_ms\":" + String(cfg.decel_ms) + ",";
-    out += "\"rev_decel_ms\":" + String(cfg.rev_decel_ms) + ",";
+    out += "\"brake_decel_ms\":" + String(cfg.brake_decel_ms) + ",";
     out += "\"rev_wait_ms\":" + String(cfg.rev_wait_ms) + ",";
     out += "\"duty_limit\":" + String(cfg.duty_limit) + ",";
     out += "\"symmetry_diff\":" + String(cfg.symmetry_diff) + ",";
@@ -235,8 +258,8 @@ static void handle_config_save(void)
     idx = body.indexOf("\"decel_ms\"");
     if (idx >= 0) cfg.decel_ms = (u16)atol(body.c_str() + idx + 11);
 
-    idx = body.indexOf("\"rev_decel_ms\"");
-    if (idx >= 0) cfg.rev_decel_ms = (u16)atol(body.c_str() + idx + 15);
+    idx = body.indexOf("\"brake_decel_ms\"");
+    if (idx >= 0) cfg.brake_decel_ms = (u16)atol(body.c_str() + idx + 17);
 
     idx = body.indexOf("\"rev_wait_ms\"");
     if (idx >= 0) cfg.rev_wait_ms = (u16)atol(body.c_str() + idx + 14);
@@ -254,9 +277,9 @@ static void handle_config_save(void)
     if (idx >= 0) cfg.is_overload_code = (u16)atol(body.c_str() + idx + 19);
 
     config_save();
-    log_printf("Config saved: acc=%u dec=%u lim=%u sym=%u cp=%u is=%u",
-               cfg.accel_ms, cfg.decel_ms, cfg.duty_limit,
-               cfg.symmetry_diff, cfg.current_protect, cfg.is_overload_code);
+    log_printf("Config saved: acc=%u dec=%u brk=%u wait=%u lim=%u sym=%u cp=%u is=%u",
+               cfg.accel_ms, cfg.decel_ms, cfg.brake_decel_ms, cfg.rev_wait_ms,
+               cfg.duty_limit, cfg.symmetry_diff, cfg.current_protect, cfg.is_overload_code);
     server.send(200, "text/plain; charset=utf-8", "参数已保存并生效");
 }
 
@@ -273,6 +296,12 @@ static void handle_ota_prepare(void)
     motor_ota_lock();
     log_printf("OTA mode entered, motor locked");
     server.send(200, "text/plain; charset=utf-8", "电机已停机，即将跳转升级页面");
+}
+
+static void handle_gear_learn(void)
+{
+    gear_start_learn();
+    server.send(200, "text/plain; charset=utf-8", "开始学习档位：请依次按住每个档位至少0.5秒");
 }
 
 /*========================================================================
@@ -294,6 +323,7 @@ void monitor_init(void)
     server.on("/api/config", HTTP_POST, handle_config_save);
     server.on("/api/reset", HTTP_GET, handle_config_reset);
     server.on("/api/ota", HTTP_POST, handle_ota_prepare);
+    server.on("/api/gear_learn", HTTP_POST, handle_gear_learn);
     httpUpdater.setup(&server, OTA_PATH, OTA_USER, OTA_PASS);
     server.begin();
     sseServer.begin();

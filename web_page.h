@@ -35,6 +35,8 @@ button.warn{background:#b45309}
 #log div{border-bottom:1px solid #16202b;padding:2px 0}
 .t{color:#64748b}
 .tip{font-size:12px;color:#8b9bb0;margin-top:8px}
+.bar{height:8px;background:#0a0f16;border-radius:4px;margin-top:6px;overflow:hidden}
+.bar>i{display:block;height:100%;width:0;background:linear-gradient(90deg,#f59e0b,#22c55e);transition:width .3s}
 </style>
 </head>
 <body>
@@ -45,15 +47,21 @@ button.warn{background:#b45309}
 <h2>实时运行状态</h2>
 <div class="grid">
 <div class="item"><div class="k">方向 / 状态</div><div class="v"><span class="badge" id="dir">-</span> <span class="badge" id="state">-</span></div></div>
+<div class="item"><div class="k">估算电量 (4S 铁锂)</div><div class="v" id="soc">- %</div><div class="bar"><i id="socbar"></i></div></div>
 <div class="item"><div class="k">输出占空比</div><div class="v" id="duty">0.00%</div></div>
 <div class="item"><div class="k">目标占空比</div><div class="v" id="target">0.00%</div></div>
-<div class="item"><div class="k">电池电压</div><div class="v" id="batt">- V</div></div>
+<div class="item"><div class="k">遥控档位 / 源占空比</div><div class="v" id="gear">-</div></div>
+<div class="item"><div class="k">生效加速 / 松手减速</div><div class="v" id="ramp">- / - ms</div></div>
+<div class="item"><div class="k">电池端电压 / 估算 OCV</div><div class="v" id="batt">- / - V</div></div>
+<div class="item"><div class="k">电池状态 / 静置计时</div><div class="v" id="batt_state">-</div></div>
+<div class="item"><div class="k">压降补偿 / 估算电流</div><div class="v" id="sag">-</div></div>
 <div class="item"><div class="k">M+ / M- ADC</div><div class="v" id="adc">- / -</div></div>
 <div class="item"><div class="k">松手电平 REL</div><div class="v" id="rel">-</div></div>
 <div class="item"><div class="k">IS 电流 ADC</div><div class="v" id="is">-</div></div>
+<div class="item"><div class="k">反向急减速中</div><div class="v" id="brake">-</div></div>
 <div class="item"><div class="k">客户端 / 空闲内存</div><div class="v" id="mem">- / -</div></div>
 </div>
-<div class="tip" id="relhint">REL 接近 0 表示原车松手为 0/0；接近满码 1354 表示 12/12</div>
+<div class="tip" id="relhint">REL 接近 0 表示原车松手为 0/0；接近当前电池电压对应 ADC 码表示 12/12。电量按静置 OCV + 带载压降补偿估算，静置 5 秒后最准</div>
 </div>
 
 <div class="card">
@@ -61,18 +69,20 @@ button.warn{background:#b45309}
 <div class="row">
 <div><label>缓加速时间 ms (起步)</label><input id="accel_ms" type="number" min="100" max="10000"></div>
 <div><label>缓减速时间 ms (松手)</label><input id="decel_ms" type="number" min="100" max="10000"></div>
-<div><label>换向归零时间 ms</label><input id="rev_decel_ms" type="number" min="50" max="5000"></div>
-<div><label>换向等待时间 ms</label><input id="rev_wait_ms" type="number" min="50" max="5000"></div>
+<div><label>反向急减速归零 ms (前进中按后退)</label><input id="brake_decel_ms" type="number" min="50" max="5000"></div>
+<div><label>归零后换向等待 ms</label><input id="rev_wait_ms" type="number" min="50" max="5000"></div>
 <div><label>最大占空比 %</label><input id="duty_limit_pct" type="number" min="1" max="100"></div>
 <div><label>松手对称判据 ADC 码</label><input id="symmetry_diff" type="number" min="1" max="500"></div>
 <div><label>过流保护 0=关 1=开</label><input id="current_protect" type="number" min="0" max="1"></div>
 <div><label>过流阈值 IS ADC 码</label><input id="is_overload_code" type="number" min="1" max="4095"></div>
 </div>
 <button id="btn_save">保存参数并生效</button>
+<button id="btn_gear_learn" class="sec">学习遥控档位 (依次按住每个档位 ≥0.5s，共 __GEAR_COUNT__ 档)</button>
 <div class="row">
 <button id="btn_reset" class="sec">恢复默认参数</button>
 <button id="btn_ota" class="warn">进入 OTA 升级模式</button>
 </div>
+<div class="tip" id="learnhint">档位学习状态：待机</div>
 </div>
 
 <div class="card">
@@ -113,7 +123,7 @@ function addLog(text){
 function applyCfg(c){
   el('accel_ms').value = c.accel_ms;
   el('decel_ms').value = c.decel_ms;
-  el('rev_decel_ms').value = c.rev_decel_ms;
+  el('brake_decel_ms').value = c.brake_decel_ms;
   el('rev_wait_ms').value = c.rev_wait_ms;
   el('duty_limit_pct').value = Math.round(c.duty_limit / 100);
   el('symmetry_diff').value = c.symmetry_diff;
@@ -130,10 +140,32 @@ function connect(){
     el('state').textContent = s.state_name;
     el('duty').textContent = s.duty.toFixed(2) + '%';
     el('target').textContent = s.target.toFixed(2) + '%';
-    el('batt').textContent = (s.batt_mv / 1000).toFixed(2) + ' V';
+    el('soc').textContent = s.soc.toFixed(1) + ' %';
+    el('socbar').style.width = Math.max(0, Math.min(100, s.soc)) + '%';
+    el('gear').textContent = s.gear + ' 档 / 源 ' + s.src_duty.toFixed(0) + '%';
+    el('ramp').textContent = s.gear_accel_ms + ' / ' + s.gear_decel_ms + ' ms';
+    el('batt').textContent = (s.batt_mv / 1000).toFixed(2) + ' / ' + (s.ocv_mv / 1000).toFixed(2) + ' V';
+    if (s.batt_charging){
+      el('batt_state').textContent = '充电中';
+    } else if (s.batt_loaded){
+      el('batt_state').textContent = '带载 (压降补偿中)';
+    } else {
+      el('batt_state').textContent = '静置 ' + (s.rest_ms / 1000).toFixed(1) + 's';
+    }
+    el('sag').textContent = s.sag_mv + ' mV / ' + Math.round(s.cur_ma) + ' mA';
     el('adc').textContent = s.adc_fwd + ' / ' + s.adc_rev;
     el('rel').textContent = s.rel;
     el('is').textContent = s.is;
+    if (s.brake_req){
+      el('brake').textContent = '是 (急减速)';
+    } else {
+      el('brake').textContent = '否';
+    }
+    if (s.gear_learn_active){
+      el('learnhint').textContent = '档位学习中：已采集 ' + s.gear_learn_count + ' / __GEAR_COUNT__ 档';
+    } else {
+      el('learnhint').textContent = '档位学习状态：已完成，阈值已保存到 Flash NVS';
+    }
     el('mem').textContent = s.clients + ' / ' + Math.round(s.heap/1024) + ' KB';
   });
   es.addEventListener('log', function(e){
@@ -153,7 +185,7 @@ el('btn_save').onclick = function(){
   var c = {
     accel_ms: Number(el('accel_ms').value),
     decel_ms: Number(el('decel_ms').value),
-    rev_decel_ms: Number(el('rev_decel_ms').value),
+    brake_decel_ms: Number(el('brake_decel_ms').value),
     rev_wait_ms: Number(el('rev_wait_ms').value),
     duty_limit: Number(el('duty_limit_pct').value) * 100,
     symmetry_diff: Number(el('symmetry_diff').value),
@@ -163,6 +195,11 @@ el('btn_save').onclick = function(){
   fetch('/api/config', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(c)})
     .then(function(r){ return r.text(); })
     .then(function(t){ alert(t); });
+};
+
+el('btn_gear_learn').onclick = function(){
+  if (!confirm('开始学习档位？请依次按住每个档位至少 0.5 秒，顺序不限。')) return;
+  fetch('/api/gear_learn', {method:'POST'}).then(function(r){ return r.text(); }).then(function(t){ alert(t); });
 };
 
 el('btn_reset').onclick = function(){

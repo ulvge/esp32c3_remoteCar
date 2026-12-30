@@ -16,6 +16,9 @@ extern volatile u8  g_dir;
 extern volatile u8  g_state;
 extern volatile u8  g_release_level;
 extern volatile u8  g_ota_lock;
+extern volatile u8  g_brake_request;
+extern volatile u8  g_fault_need_release;
+extern volatile u16 g_cmd_src_duty;     /* 原板 M+/M- 归一化源占空比, 供档位识别 */
 extern volatile u32 g_duty;
 extern volatile u32 g_target;
 extern u32 g_ota_lock_until;

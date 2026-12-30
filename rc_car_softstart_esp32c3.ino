@@ -5,6 +5,8 @@
  *   config.h / config.cpp   全部宏定义、引脚、NVS 参数存储
  *   logger.h / logger.cpp   环形日志缓冲 (串口 + 网页 SSE)
  *   motor.h  / motor.cpp    LEDC PWM、ADC1 采集、缓加减速状态机
+ *   battery.h / battery.cpp 4S 铁锂电池 OCV-SOC 估算 (静置 + 带载压降补偿)
+ *   gear.h   / gear.cpp     遥控档位识别与分档加减速斜率 (支持网页学习标定)
  *   monitor.h / monitor.cpp WiFi AP、网页监控、SSE 推送、OTA 升级
  *   web_page.h              手机监控页面 HTML 模板
  *
@@ -14,7 +16,7 @@
  *   GPIO6   -> BTS7960 RPWM   (正转 PWM, LEDC_CH0)
  *   GPIO7   -> BTS7960 LPWM   (反转 PWM, LEDC_CH1)
  *   GPIO10  -> BTS7960 R_EN / L_EN (两脚并接)
- *   GPIO0   <- 原板 M+ 经 100k/10k 分压 + 47k/22k + 10uF 低通 (ADC1_CH0)
+ *   GPIO0   <- 原板 M+ 经 100k/10k 分压 + 10uF 低通 (τ≈9ms)  (ADC1_CH0)
  *   GPIO1   <- 原板 M- 经同样分压与低通                       (ADC1_CH1)
  *   GPIO3   <- BTS7960 IS  经同样分压 (可选, 电流保护)         (ADC1_CH2)
  *   GPIO4   <- 12V 电池经 100k/10k 分压 (可选, 电池电压显示)   (ADC1_CH3)
@@ -27,6 +29,7 @@
  *   ADC 说明: ESP32-C3 使用 ADC1 (GPIO0~GPIO5), WiFi 开启时不受影响;
  *             11dB 衰减标称满量程 3.3V, 实测约 3.1V, 可用 ADC_VREF_MV 校准
  *             100k 上臂 + 10k 下臂: 12V -> 1.09V, 12.6V -> 1.145V
+ *             分压中点只并 10uF 到 GND, 不要再串 47k/并 22k (会改变分压比并拖慢点按响应)
  *   避开 strapping 引脚 GPIO2 / GPIO8 / GPIO9, 以及 flash 占用 GPIO11~GPIO17
  *
  * ------------------------------------------------------------------------
@@ -57,6 +60,7 @@ void setup(void)
     config_load();
     monitor_init();
 
+    log_printf("Boot reset reason=%d", (int)esp_reset_reason());
     log_printf("Boot OK: ESP32-C3, AP=%s, IP=%s", WIFI_AP_SSID, WiFi.softAPIP().toString().c_str());
     log_printf("PWM=%luHz/%dbit, ADC_FULL=%lu, REL will show release level",
                PWM_FREQ_HZ, PWM_RESOLUTION_BITS, (unsigned long)ADC_FULL_DUTY_CODE);

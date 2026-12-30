@@ -11,7 +11,7 @@
 Config cfg;
 
 const char *state_name[] = {
-    "STOP", "ACCEL", "RUN", "DECEL", "REV_PREPARE", "REV_WAIT", "FAULT"
+    "STOP", "ACCEL", "RUN", "DECEL", "REV_PREPARE", "REV_WAIT", "FAULT", "BRAKE_DECEL", "JOG"
 };
 
 /* 把参数限制在合理范围, 并重算 1ms 斜坡步进量 */
@@ -25,9 +25,9 @@ static void config_apply_steps(void)
     {
         cfg.decel_ms = 100;
     }
-    if (cfg.rev_decel_ms < 50)
+    if (cfg.brake_decel_ms < 50)
     {
-        cfg.rev_decel_ms = 50;
+        cfg.brake_decel_ms = 50;
     }
     if (cfg.rev_wait_ms < 50)
     {
@@ -62,7 +62,7 @@ void config_set_default(void)
     memset(&cfg, 0, sizeof(cfg));
     cfg.accel_ms = ACCEL_TIME_MS_DEFAULT;
     cfg.decel_ms = DECEL_TIME_MS_DEFAULT;
-    cfg.rev_decel_ms = REVERSE_DECEL_MS_DEFAULT;
+    cfg.brake_decel_ms = BRAKE_DECEL_MS_DEFAULT;
     cfg.rev_wait_ms = REVERSE_ZERO_WAIT_MS_DEFAULT;
     cfg.duty_limit = DUTY_LIMIT_DEFAULT;
     cfg.symmetry_diff = SYMMETRY_DIFF_DEFAULT;
@@ -86,7 +86,7 @@ void config_load(void)
     {
         cfg.accel_ms = prefs.getUShort("accel_ms", ACCEL_TIME_MS_DEFAULT);
         cfg.decel_ms = prefs.getUShort("decel_ms", DECEL_TIME_MS_DEFAULT);
-        cfg.rev_decel_ms = prefs.getUShort("rev_decel_ms", REVERSE_DECEL_MS_DEFAULT);
+        cfg.brake_decel_ms = prefs.getUShort("brake_decel_ms", BRAKE_DECEL_MS_DEFAULT);
         cfg.rev_wait_ms = prefs.getUShort("rev_wait_ms", REVERSE_ZERO_WAIT_MS_DEFAULT);
         cfg.duty_limit = prefs.getUShort("duty_limit", DUTY_LIMIT_DEFAULT);
         cfg.symmetry_diff = prefs.getUShort("symmetry_diff", SYMMETRY_DIFF_DEFAULT);
@@ -120,7 +120,7 @@ void config_save(void)
     prefs.putUShort("ver", CONFIG_VERSION);
     prefs.putUShort("accel_ms", cfg.accel_ms);
     prefs.putUShort("decel_ms", cfg.decel_ms);
-    prefs.putUShort("rev_decel_ms", cfg.rev_decel_ms);
+    prefs.putUShort("brake_decel_ms", cfg.brake_decel_ms);
     prefs.putUShort("rev_wait_ms", cfg.rev_wait_ms);
     prefs.putUShort("duty_limit", cfg.duty_limit);
     prefs.putUShort("symmetry_diff", cfg.symmetry_diff);
