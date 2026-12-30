@@ -1,0 +1,148 @@
+/*========================================================================
+ * config.h - 全部硬件引脚、默认参数与编译开关
+ * 调试时只需要改本文件里的宏定义
+ *========================================================================*/
+#ifndef CONFIG_H
+#define CONFIG_H
+
+#include <Arduino.h>
+
+typedef unsigned char  u8;
+typedef unsigned int   u16;
+typedef unsigned long  u32;
+
+/*========================================================================
+ * 一、WiFi / OTA / 网页服务参数
+ *========================================================================*/
+#define WIFI_AP_SSID            "RC-CAR-SOFTSTART"
+#define WIFI_AP_PASS            "12345678"       /* 至少 8 位; 留空则为开放网络 */
+#define WIFI_AP_CHANNEL         1
+#define WIFI_AP_MAX_CLIENT      4
+#define WIFI_AP_IP              IPAddress(192, 168, 4, 1)
+#define WIFI_AP_GATEWAY         IPAddress(192, 168, 4, 1)
+#define WIFI_AP_MASK            IPAddress(255, 255, 255, 0)
+#define HTTP_PORT               80
+#define SSE_PORT                81               /* 独立端口推送状态与日志, 不阻塞网页和 OTA */
+#define CAPTIVE_PORTAL_ENABLE   1                /* 1=手机连热点自动弹出配置页 */
+#define OTA_PATH                "/update"
+#define OTA_USER                ""               /* 留空免认证; 如需密码填此处与下项 */
+#define OTA_PASS                ""
+#define OTA_PREPARE_LOCK_MS     60000UL          /* 进入升级模式后保持停机的保护时间 */
+
+/*========================================================================
+ * 二、引脚定义 (ESP32-C3, 避开 strapping GPIO2/8/9 与 flash GPIO11~17)
+ *========================================================================*/
+#define PIN_BTS7960_RPWM                6         /* GPIO6  -> BTS7960 RPWM (正转 PWM) */
+#define PIN_BTS7960_LPWM                7         /* GPIO7  -> BTS7960 LPWM (反转 PWM) */
+#define PIN_BTS7960_ENABLE              10        /* GPIO10 -> BTS7960 R_EN / L_EN (两脚并接) */
+#define PIN_ADC_RECEIVER_M_PLUS         0         /* GPIO0  <- 原车接收板 M+ (ADC1_CH0) */
+#define PIN_ADC_RECEIVER_M_MINUS        1         /* GPIO1  <- 原车接收板 M- (ADC1_CH1) */
+#define PIN_ADC_BTS7960_CURRENT_SENSE   3         /* GPIO3  <- BTS7960 IS 电流检测 (ADC1_CH2) */
+#define PIN_ADC_BATTERY_VOLTAGE         4         /* GPIO4  <- 12V 电池分压采样 (ADC1_CH3) */
+#define STATUS_LED_ENABLE               0         /* 1=启用状态指示灯, 按实际板子改 */
+#define PIN_STATUS_LED                  5         /* GPIO5  -> 可选状态指示灯 */
+
+/*========================================================================
+ * 三、LEDC 硬件 PWM 参数
+ *   80MHz / 16000Hz / 1024 = 4.88, 分频器可实现, 10 位分辨率
+ *========================================================================*/
+#define PWM_FREQ_HZ             16000UL          /* 16kHz, 高于人耳听觉 */
+#define PWM_RESOLUTION_BITS     10
+#define PWM_MAX_DUTY            ((1UL << PWM_RESOLUTION_BITS) - 1UL)
+
+#define DUTY_SCALE              10000UL          /* 内部占空比刻度: 10000 = 100.00% */
+#define DUTY_LIMIT_DEFAULT      10000UL          /* BTS7960 高边为 P 管, 可到 100% */
+#define DUTY_START_KICK         0UL              /* 起步最小台阶, 0=纯线性最柔和 */
+#define DUTY_TO_LEDC(d)         ((u32)(d) * PWM_MAX_DUTY / DUTY_SCALE)
+
+/*========================================================================
+ * 四、加减速斜坡默认参数 (单位 ms, 网页可在线调整并保存)
+ *========================================================================*/
+#define ACCEL_TIME_MS_DEFAULT   2000UL           /* 0 -> 100% 缓加速时间 */
+#define DECEL_TIME_MS_DEFAULT   1800UL           /* 松手后 100% -> 0 缓减速时间 */
+#define REVERSE_DECEL_MS_DEFAULT 400UL           /* 换向前的快速归零时间 */
+#define REVERSE_ZERO_WAIT_MS_DEFAULT 300UL       /* 归零后等待时间, 再反向 */
+#define CMD_DEBOUNCE_MS         30               /* 指令防抖, 防遥控抖动 */
+
+/*========================================================================
+ * 五、指令采集与松手识别参数
+ *   松手判定用 "M+ 与 M- 对称", 同时兼容 0/0 与 12/12
+ *   100k 上臂 + 10k 下臂: 12V -> 1.09V, 12.6V -> 1.145V
+ *========================================================================*/
+#define ADC_VREF_MV             3300UL           /* 11dB 衰减标称满量程, 实测偏高可改 3100 */
+#define BOARD_VOLT_MV           12000UL          /* 原车电池标称电压 */
+#define DIVIDER_TOP_K           100UL            /* 分压上臂 100k */
+#define DIVIDER_BOT_K           10UL             /* 分压下臂 10k */
+#define ADC_MAX_CODE            4095UL           /* 12 位 ADC 满码 */
+#define ADC_FULL_DUTY_CODE      ((u32)ADC_MAX_CODE * BOARD_VOLT_MV * DIVIDER_BOT_K \
+                                 / (DIVIDER_TOP_K + DIVIDER_BOT_K) / ADC_VREF_MV)  /* 约 1354 */
+
+#define SYMMETRY_DIFF_DEFAULT   40               /* M+/M- 差值小于此值判松手, 约 3% 占空比 */
+#define ADC_SAMPLE_INTERVAL_MS  20               /* 4 通道轮询周期 */
+#define ADC_SAMPLE_AVG          4                /* 每通道连续采样次数取平均 */
+#define ADC_FILTER_SHIFT        2                /* 一阶滤波: new = (old*3 + raw)/4 */
+#define TARGET_FROM_ADC(code)   ((u32)(code) * DUTY_SCALE / ADC_FULL_DUTY_CODE)
+
+/*========================================================================
+ * 六、电流保护默认参数 (BTS7960 IS 脚, 未接线时保持关闭)
+ *   IS 经 100k/10k 分压后送 GPIO3; 典型 RIS=1k 时 V_IS ≈ I/8.5
+ *   20A -> 2.35V -> 分压后 0.214V -> ADC 约 265
+ *   首次使用请串表标定 IS_OVERLOAD_CODE_DEFAULT
+ *========================================================================*/
+#define CURRENT_PROTECT_ENABLE_DEFAULT  0
+#define IS_OVERLOAD_CODE_DEFAULT        265
+#define IS_DEBOUNCE_MS                  20
+#define FAULT_LOCK_MS                   2000UL
+
+/*========================================================================
+ * 七、调试与存储参数
+ *========================================================================*/
+#define DEBUG_SERIAL_ENABLE     1
+#define UART_BAUD               115200UL
+#define STATUS_PUSH_MS          200              /* 网页状态刷新周期 */
+#define LOG_BUF_LINES           60               /* 网页可回溯的历史日志条数 */
+#define LOG_LINE_LEN            128
+#define EEPROM_SIZE             256
+#define EEPROM_MAGIC            0x52434333UL     /* "RCC3", 用于判断参数是否已初始化 */
+#define CONFIG_VERSION          3
+
+/*========================================================================
+ * 八、命令与状态枚举
+ *========================================================================*/
+#define CMD_STOP                0
+#define CMD_FWD                 1
+#define CMD_REV                 2
+
+#define ST_STOP                 0
+#define ST_ACCEL                1
+#define ST_RUN                  2
+#define ST_DECEL                3
+#define ST_REV_PREPARE          4
+#define ST_REV_WAIT             5
+#define ST_FAULT                6
+
+/*========================================================================
+ * 九、EEPROM 配置结构
+ *========================================================================*/
+typedef struct {
+    u32 magic;
+    u16 version;
+    u16 accel_ms;
+    u16 decel_ms;
+    u16 rev_decel_ms;
+    u16 rev_wait_ms;
+    u16 duty_limit;
+    u16 symmetry_diff;
+    u16 is_overload_code;
+    u8  current_protect;
+    u8  reserved;
+} Config;
+
+extern Config cfg;
+extern const char *state_name[];
+
+void config_load(void);
+void config_save(void);
+void config_set_default(void);
+
+#endif
