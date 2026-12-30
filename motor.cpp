@@ -1049,8 +1049,20 @@ void motor_refresh_steps(void)
         decel_ms = cfg.rock_decel_ms;
     }
     g_ramp.accel = DUTY_SCALE / accel_ms;
+    if (g_ramp.accel < 1)
+    {
+        g_ramp.accel = 1;
+    }
     g_ramp.decel = DUTY_SCALE / decel_ms;
+    if (g_ramp.decel < 1)
+    {
+        g_ramp.decel = 1;
+    }
     g_ramp.brake_decel = DUTY_SCALE / cfg.brake_decel_ms;
+    if (g_ramp.brake_decel < 1)
+    {
+        g_ramp.brake_decel = 1;
+    }
 }
 
 void motor_ota_lock(void)

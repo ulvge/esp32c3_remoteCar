@@ -15,6 +15,10 @@ typedef unsigned long long   u64;
 /*========================================================================
  * 一、WiFi / OTA / 网页服务参数
  *========================================================================*/
+#define FW_VERSION              "2.1.0"          /* 固件版本号, OTA 后用于核对当前烧录版本 */
+#define FW_BUILD_DATE           __DATE__         /* 编译日期, 由编译器自动生成 */
+#define FW_BUILD_TIME           __TIME__         /* 编译时间, 由编译器自动生成 */
+
 #define WIFI_AP_SSID            "jiajia"
 #define WIFI_AP_PASS            "123456780"       /* 至少 8 位; 留空则为开放网络 */
 #define WIFI_AP_CHANNEL         1
@@ -65,6 +69,10 @@ typedef unsigned long long   u64;
 #define BRAKE_DECEL_MS_DEFAULT      300UL        /* 前进中按后退(前方危险) 100% -> 0 急减速归零时间 */
 #define REVERSE_ZERO_WAIT_MS_DEFAULT 300UL       /* 归零后等待时间, 再反向起步 */
 #define REVERSE_ZERO_WAIT_MIN_MS    200UL        /* 换向死区安全下限 ms, 防止过短引发直通或过流故障 */
+#define ACCEL_TIME_MS_MAX           10000UL      /* 加速时间上限 ms, 防止斜坡步进整数除法为 0 */
+#define DECEL_TIME_MS_MAX           10000UL      /* 缓减速时间上限 ms */
+#define BRAKE_DECEL_MS_MAX          5000UL       /* 急减速归零时间上限 ms */
+#define REVERSE_ZERO_WAIT_MS_MAX    5000UL       /* 换向死区上限 ms */
 #define CMD_DEBOUNCE_MS             10           /* 指令防抖, 防遥控抖动; 兼顾极短点按 */
 
 /* 极短点按(点动)补偿: 缓加速下短按占空比太低无法起步, 松手时补一个最小可动脉冲 */
@@ -102,7 +110,7 @@ typedef unsigned long long   u64;
  * 五、指令采集与松手识别参数
  *   松手判定用 "M+ 与 M- 对称", 同时兼容 0/0 与 12/12
  *   100k 上臂 + 10k 下臂: 12.8V -> 1.16V, 14.6V -> 1.33V
- *   低通只保留分压中点并 10uF 到 GND (τ≈9ms), 不要再串 47k/并 22k,
+ *   低通只保留分压中点并 10uF 到 GND ((100k || 10k) × 10uF ≈ 91ms), 不要再串 47k/并 22k,
  *   否则既改变分压比又让 τ 增大到 66~150ms, 极短点按会采不到
  *========================================================================*/
 #define ADC_VREF_MV             3300UL           /* 11dB 衰减标称满量程, 实测偏高可改 3100 */
@@ -252,7 +260,6 @@ typedef enum {
     ST_ACCEL,
     ST_RUN,
     ST_DECEL,
-    ST_REV_PREPARE,
     ST_REV_WAIT,
     ST_FAULT,
     ST_BRAKE_DECEL,

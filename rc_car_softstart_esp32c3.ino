@@ -19,7 +19,7 @@
  *   GPIO6   -> BTS7960 RPWM   (正转 PWM, LEDC_CH0)
  *   GPIO7   -> BTS7960 LPWM   (反转 PWM, LEDC_CH1)
  *   GPIO10  -> BTS7960 R_EN / L_EN (两脚并接)
- *   GPIO0   <- 原板 M+ 经 100k/10k 分压 + 10uF 低通 (τ≈9ms)  (ADC1_CH0)
+ *   GPIO0   <- 原板 M+ 经 100k/10k 分压 + 10uF 低通 ((100k || 10k) × 10uF ≈ 91ms)  (ADC1_CH0)
  *   GPIO1   <- 原板 M- 经同样分压与低通                       (ADC1_CH1)
  *   GPIO3   <- BTS7960 IS  经同样分压 (可选, 电流保护)         (ADC1_CH2)
  *   GPIO4   <- 4S 铁锂电池经 100k/10k 分压 (电量估算)          (ADC1_CH3)
@@ -43,7 +43,7 @@
  *   工具 -> Upload Speed: 115200
  *   工具 -> USB CDC On Boot: "Disabled"
  *   注意: Arduino IDE 要求 sketch 文件夹名与主 .ino 文件名一致
- *   手机连热点 "RC-CAR-SOFTSTART" 后打开 http://192.168.4.1
+ *   手机连热点 "jiajia" (config.h 中 WIFI_AP_SSID) 后打开 http://192.168.4.1
  *   输入 WEB_LOGIN_PASSWORD 解锁 (无账号名); 会话令牌重启后失效
  *========================================================================*/
 
@@ -71,11 +71,12 @@ void setup(void)
     battery_init();                   /* 建立初始 OCV 锚点 */
     monitor_init();
 
+    log_printf("Firmware v%s, built %s %s", FW_VERSION, FW_BUILD_DATE, FW_BUILD_TIME);
     log_printf("Boot reset reason=%d", (int)esp_reset_reason());
     log_printf("Boot OK: ESP32-C3, AP=%s, IP=%s", WIFI_AP_SSID, WiFi.softAPIP().toString().c_str());
-    log_printf("PWM=%luHz/%dbit, ADC_FULL=%lu mV, gear=%u, dynamic_full=%u",
+    log_printf("PWM=%luHz/%dbit, ADC_FULL=%lu mV, gear=%s, dynamic_full=%u",
                PWM_FREQ_HZ, PWM_RESOLUTION_BITS, (unsigned long)ADC_FULL_DUTY_MV,
-               (unsigned)g_gear.current, DYNAMIC_FULL_DUTY_ENABLE);
+               gear_label(g_gear.current), DYNAMIC_FULL_DUTY_ENABLE);
 
     motor_enable_driver();            /* 最后才使能 BTS7960 */
 }

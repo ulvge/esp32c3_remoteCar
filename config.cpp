@@ -11,7 +11,7 @@
 Config cfg;
 
 const char *state_name[] = {
-    "STOP", "ACCEL", "RUN", "DECEL", "REV_PREPARE", "REV_WAIT", "FAULT", "BRAKE_DECEL", "JOG"
+    "STOP", "ACCEL", "RUN", "DECEL", "REV_WAIT", "FAULT", "BRAKE_DECEL", "JOG"
 };
 
 /* 把参数限制在合理范围, 并重算 1ms 斜坡步进量 */
@@ -21,17 +21,33 @@ static void config_apply_steps(void)
     {
         cfg.accel_ms = 100;
     }
+    if (cfg.accel_ms > ACCEL_TIME_MS_MAX)
+    {
+        cfg.accel_ms = ACCEL_TIME_MS_MAX;
+    }
     if (cfg.decel_ms < 100)
     {
         cfg.decel_ms = 100;
+    }
+    if (cfg.decel_ms > DECEL_TIME_MS_MAX)
+    {
+        cfg.decel_ms = DECEL_TIME_MS_MAX;
     }
     if (cfg.brake_decel_ms < 50)
     {
         cfg.brake_decel_ms = 50;
     }
+    if (cfg.brake_decel_ms > BRAKE_DECEL_MS_MAX)
+    {
+        cfg.brake_decel_ms = BRAKE_DECEL_MS_MAX;
+    }
     if (cfg.rev_wait_ms < REVERSE_ZERO_WAIT_MIN_MS)
     {
         cfg.rev_wait_ms = REVERSE_ZERO_WAIT_MIN_MS;
+    }
+    if (cfg.rev_wait_ms > REVERSE_ZERO_WAIT_MS_MAX)
+    {
+        cfg.rev_wait_ms = REVERSE_ZERO_WAIT_MS_MAX;
     }
     if (cfg.duty_limit < 100)
     {

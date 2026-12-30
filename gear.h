@@ -17,6 +17,7 @@ typedef struct {
 
 extern GearStatus g_gear;
 
+const char *gear_label(u8 gear);
 void gear_init(void);
 void gear_update(MotorCommand cmd, u16 src_duty);
 u16 gear_get_accel_ms(void);

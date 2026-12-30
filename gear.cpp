@@ -32,6 +32,18 @@ typedef struct {
 GearStatus g_gear = { GEAR_DEFAULT, 0, false, false, 0 };
 static GearState g_gear_state = { {0}, {0}, 0, 0, 0, 0, 0 };
 
+/* 档位显示名: 1=低, 2=中, 3=高 (供网页、日志与启动信息统一使用) */
+const char *gear_label(u8 gear)
+{
+    static const char *labels[GEAR_COUNT] = { "低", "中", "高" };
+
+    if (gear < 1 || gear > GEAR_COUNT)
+    {
+        return "-";
+    }
+    return labels[gear - 1];
+}
+
 static void gear_default_thresholds(void)
 {
     const u16 defaults[GEAR_COUNT - 1] = GEAR_THRESHOLD_TABLE;
@@ -280,8 +292,8 @@ void gear_update(MotorCommand cmd, u16 src_duty)
     new_gear = gear_classify(g_gear_state.src_ema);
     if (new_gear != g_gear.current)
     {
-        log_printf("Gear %u -> %u (src=%u%%, accel=%ums, decel=%ums)",
-                   (unsigned)g_gear.current, (unsigned)new_gear,
+        log_printf("Gear %s -> %s (src=%u%%, accel=%ums, decel=%ums)",
+                   gear_label(g_gear.current), gear_label(new_gear),
                    (unsigned)(g_gear_state.src_ema / 100),
                    (unsigned)(cfg.accel_ms * accel_scale[new_gear - 1] / 100),
                    (unsigned)(cfg.decel_ms * decel_scale[new_gear - 1] / 100));

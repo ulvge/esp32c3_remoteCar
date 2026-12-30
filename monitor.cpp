@@ -166,7 +166,7 @@ static size_t sse_send_status(WiFiClient &client)
                          "\"batt_mv\":%u,\"soc\":%u.%u,\"ocv_mv\":%u,\"sag_mv\":%u,"
                          "\"cur_ma\":%lu,\"r_mohm\":%u,\"rest_ms\":%u,"
                          "\"batt_loaded\":%u,\"batt_charging\":%u,"
-                         "\"gear\":%u,\"src_duty\":%lu.%02lu,"
+                         "\"gear\":%u,\"gear_name\":\"%s\",\"src_duty\":%lu.%02lu,"
                          "\"gear_accel_ms\":%u,\"gear_decel_ms\":%u,"
                          "\"gear_learn_active\":%u,\"gear_learn_count\":%u,"
                          "\"heap\":%u,\"clients\":%u,\"ota_lock\":%u,"
@@ -188,7 +188,7 @@ static size_t sse_send_status(WiFiClient &client)
                          (unsigned long)g_battery.current_ma,
                          (unsigned)g_battery.r_mohm, (unsigned)g_battery.rest_ms,
                          (unsigned)g_battery.is_loaded, (unsigned)g_battery.is_charging,
-                         (unsigned)g_gear.current,
+                         (unsigned)g_gear.current, gear_label(g_gear.current),
                          (unsigned long)src_int, (unsigned long)src_frac,
                          (unsigned)gear_get_accel_ms(), (unsigned)gear_get_decel_ms(),
                          (unsigned)g_gear.is_learn_active, (unsigned)g_gear.learn_count,
@@ -210,6 +210,8 @@ static void sse_accept_client(void)
     int pos;
     int i;
 
+    /* 先关闭旧连接再接收新连接, 避免直接覆盖导致 socket 泄漏 */
+    sseClient.stop();
     sseClient = sseServer.available();
     if (!sseClient)
     {
@@ -377,6 +379,9 @@ static void handle_root(void)
 
     html.replace("__SSE_PORT__", String(SSE_PORT));
     html.replace("__GEAR_COUNT__", String(GEAR_COUNT));
+    html.replace("__AP_SSID__", WIFI_AP_SSID);
+    html.replace("__FW_VERSION__", FW_VERSION);
+    html.replace("__FW_BUILD__", String(FW_BUILD_DATE) + " " + FW_BUILD_TIME);
     server.send(200, "text/html; charset=utf-8", html);
 }
 
@@ -407,6 +412,7 @@ static void handle_status(void)
     out += "\"batt_loaded\":" + String(g_battery.is_loaded) + ",";
     out += "\"batt_charging\":" + String(g_battery.is_charging) + ",";
     out += "\"gear\":" + String(g_gear.current) + ",";
+    out += "\"gear_name\":\"" + String(gear_label(g_gear.current)) + "\",";
     out += "\"src_duty\":" + String(g_gear.src_duty / 100) + "." + String(g_gear.src_duty % 100) + ",";
     out += "\"ota_lock\":" + String(g_motor.is_ota_lock);
     out += "}";
@@ -537,6 +543,28 @@ static void handle_gear_learn(void)
     server.send(200, "text/plain; charset=utf-8", "开始学习档位：请依次按住每个档位至少0.5秒");
 }
 
+/* 网页重启: 登录会话 + 再次输入访问密码双重验证, 用于现场验证 RTC 时间恢复 */
+static void handle_reboot(void)
+{
+    String pwd = server.arg("plain");
+
+    if (!web_auth_check())
+    {
+        web_auth_deny(0);
+        return;
+    }
+    if (!pwd.equals(WEB_LOGIN_PASSWORD))
+    {
+        log_printf("Web reboot denied: wrong password");
+        server.send(401, "text/plain; charset=utf-8", "密码错误，未执行重启");
+        return;
+    }
+    log_printf("Web reboot requested, restarting");
+    server.send(200, "text/plain; charset=utf-8", "密码验证通过，正在重启");
+    delay(200);
+    ESP.restart();
+}
+
 /*========================================================================
  * 三、对外接口
  *========================================================================*/
@@ -562,6 +590,7 @@ void monitor_init(void)
     server.on("/api/config", HTTP_POST, handle_config_save);
     server.on("/api/reset", HTTP_GET, handle_config_reset);
     server.on("/api/gear_learn", HTTP_POST, handle_gear_learn);
+    server.on("/api/reboot", HTTP_POST, handle_reboot);
     ota_init(server);                 /* OTA 路由独立在 ota.cpp */
     server.onNotFound(handle_root);
     server.begin();

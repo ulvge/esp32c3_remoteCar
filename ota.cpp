@@ -8,6 +8,8 @@
 #include "logger.h"
 #include <Update.h>
 #include <esp_system.h>
+#include <esp_task_wdt.h>
+#include <esp_ota_ops.h>
 
 static const char OTA_PAGE_HTML[] PROGMEM = R"rawliteral(
 <!DOCTYPE html>
@@ -84,6 +86,7 @@ static void handle_ota_upload(void)
             return;
         }
         motor_ota_lock();
+        esp_task_wdt_reset();
         log_printf("OTA upload start, size=%u", (unsigned)upload.totalSize);
         if (!Update.begin(UPDATE_SIZE_UNKNOWN))
         {
@@ -101,6 +104,7 @@ static void handle_ota_upload(void)
         {
             return;
         }
+        esp_task_wdt_reset();
         if (Update.write(upload.buf, upload.currentSize) != upload.currentSize)
         {
             g_ota_upload.is_upload_ok = false;
@@ -113,9 +117,12 @@ static void handle_ota_upload(void)
         {
             return;
         }
+        esp_task_wdt_reset();
         if (Update.end(true))
         {
-            log_printf("OTA upload OK, rebooting");
+            /* 确认新固件有效, 避免启用 app rollback 时反复回退 */
+            esp_ota_mark_app_valid_cancel_rollback();
+            log_printf("OTA upload OK, app marked valid, rebooting");
         }
         else
         {

@@ -1,6 +1,7 @@
 /*========================================================================
  * web_page.h - 手机监控网页模板 (仅由 monitor.cpp 包含)
- *   __SSE_PORT__ 会在发送前由 monitor.cpp 替换为 SSE_PORT 宏的值
+ *   __SSE_PORT__ / __GEAR_COUNT__ / __AP_SSID__ / __FW_VERSION__ / __FW_BUILD__
+ *   会在发送前由 monitor.cpp 替换为对应宏的值
  *========================================================================*/
 #ifndef WEB_PAGE_H
 #define WEB_PAGE_H
@@ -77,7 +78,7 @@ button.warn{background:#b45309}
 </head>
 <body>
 <h1>遥控车缓启动控制器</h1>
-<div class="sub">ESP32-C3 &nbsp;|&nbsp; AP: RC-CAR-SOFTSTART &nbsp;|&nbsp; <span id="ip"></span> &nbsp;|&nbsp; 在线 <span id="uptime">0s</span></div>
+<div class="sub">ESP32-C3 &nbsp;|&nbsp; v__FW_VERSION__ (__FW_BUILD__) &nbsp;|&nbsp; AP: __AP_SSID__ &nbsp;|&nbsp; <span id="ip"></span> &nbsp;|&nbsp; 在线 <span id="uptime">0s</span></div>
 
 <div class="tabs">
 <button id="tab_main" class="tab active" type="button">监控 / 参数</button>
@@ -132,6 +133,7 @@ button.warn{background:#b45309}
 <button id="btn_reset" class="sec">恢复默认参数</button>
 <button id="btn_ota" class="warn">进入 OTA 升级模式</button>
 </div>
+<button id="btn_reboot" class="sec">重启设备 (需输入密码验证)</button>
 <div class="tip" id="learnhint">档位学习状态：待机</div>
 </div>
 </div>
@@ -278,7 +280,7 @@ function startSse(token){
     el('target').textContent = s.target.toFixed(2) + '%';
     el('soc').textContent = s.soc.toFixed(1) + ' %';
     el('socbar').style.width = Math.max(0, Math.min(100, s.soc)) + '%';
-    el('gear').textContent = s.gear + ' 档 / 源 ' + s.src_duty.toFixed(0) + '%';
+    el('gear').textContent = s.gear_name + '档 / 源 ' + s.src_duty.toFixed(0) + '%';
     el('ramp').textContent = s.gear_accel_ms + ' / ' + s.gear_decel_ms + ' ms';
     el('batt').textContent = (s.batt_mv / 1000).toFixed(2) + ' / ' + (s.ocv_mv / 1000).toFixed(2) + ' V';
     if (s.batt_charging){
@@ -373,6 +375,19 @@ el('btn_ota').onclick = function(){
   if (!confirm('进入升级模式后电机将停机。确定继续？')) return;
   fetch('/api/ota', {method:'POST'}).then(function(r){ return r.text(); }).then(function(){
     location.href = '/update';
+  });
+};
+
+el('btn_reboot').onclick = function(){
+  var pwd = prompt('请输入访问密码以确认重启设备：');
+  if (pwd === null) return;
+  fetch('/api/reboot', {method:'POST', body:pwd}).then(function(r){
+    return r.text().then(function(t){ return {ok:r.ok, text:t}; });
+  }).then(function(res){
+    alert(res.text);
+    if (res.ok){
+      setTimeout(function(){ location.reload(); }, 1500);
+    }
   });
 };
 </script>
