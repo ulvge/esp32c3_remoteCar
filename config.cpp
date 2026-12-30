@@ -29,9 +29,9 @@ static void config_apply_steps(void)
     {
         cfg.brake_decel_ms = 50;
     }
-    if (cfg.rev_wait_ms < 50)
+    if (cfg.rev_wait_ms < REVERSE_ZERO_WAIT_MIN_MS)
     {
-        cfg.rev_wait_ms = 50;
+        cfg.rev_wait_ms = REVERSE_ZERO_WAIT_MIN_MS;
     }
     if (cfg.duty_limit < 100)
     {
@@ -41,13 +41,13 @@ static void config_apply_steps(void)
     {
         cfg.duty_limit = DUTY_LIMIT_DEFAULT;
     }
-    if (cfg.symmetry_diff < 1)
+    if (cfg.symmetry_diff_mv < 10)
     {
-        cfg.symmetry_diff = 1;
+        cfg.symmetry_diff_mv = 10;
     }
-    if (cfg.symmetry_diff > 500)
+    if (cfg.symmetry_diff_mv > 4000)
     {
-        cfg.symmetry_diff = 500;
+        cfg.symmetry_diff_mv = 4000;
     }
     if (cfg.jog_up_ms < 100)
     {
@@ -73,11 +73,30 @@ static void config_apply_steps(void)
     {
         cfg.jog_duty_max = 5000;
     }
-    if (cfg.current_protect > 1)
+    if (cfg.rock_duty_limit < 500)
     {
-        cfg.current_protect = 0;
+        cfg.rock_duty_limit = 500;
     }
-
+    if (cfg.rock_duty_limit > DUTY_LIMIT_DEFAULT)
+    {
+        cfg.rock_duty_limit = DUTY_LIMIT_DEFAULT;
+    }
+    if (cfg.rock_accel_ms < 100)
+    {
+        cfg.rock_accel_ms = 100;
+    }
+    if (cfg.rock_accel_ms > 3000)
+    {
+        cfg.rock_accel_ms = 3000;
+    }
+    if (cfg.rock_decel_ms < 100)
+    {
+        cfg.rock_decel_ms = 100;
+    }
+    if (cfg.rock_decel_ms > 3000)
+    {
+        cfg.rock_decel_ms = 3000;
+    }
     motor_refresh_steps();
 }
 
@@ -89,12 +108,16 @@ void config_set_default(void)
     cfg.brake_decel_ms = BRAKE_DECEL_MS_DEFAULT;
     cfg.rev_wait_ms = REVERSE_ZERO_WAIT_MS_DEFAULT;
     cfg.duty_limit = DUTY_LIMIT_DEFAULT;
-    cfg.symmetry_diff = SYMMETRY_DIFF_DEFAULT;
-    cfg.is_overload_code = IS_OVERLOAD_CODE_DEFAULT;
+    cfg.symmetry_diff_mv = SYMMETRY_DIFF_DEFAULT;
+    cfg.is_overload_mv = IS_OVERLOAD_MV_DEFAULT;
     cfg.jog_up_ms = JOG_RAMP_UP_MS_DEFAULT;
     cfg.jog_down_ms = JOG_RAMP_DOWN_MS_DEFAULT;
     cfg.jog_duty_max = JOG_DUTY_MAX_DEFAULT;
-    cfg.current_protect = CURRENT_PROTECT_ENABLE_DEFAULT;
+    cfg.rock_duty_limit = ROCK_DUTY_LIMIT_DEFAULT;
+    cfg.rock_accel_ms = ROCK_ACCEL_TIME_MS_DEFAULT;
+    cfg.rock_decel_ms = ROCK_DECEL_TIME_MS_DEFAULT;
+    cfg.is_rock_enable = (bool)ROCK_MODE_ENABLE_DEFAULT;
+    cfg.is_current_protect = (bool)CURRENT_PROTECT_ENABLE_DEFAULT;
     config_apply_steps();
 }
 
@@ -116,12 +139,16 @@ void config_load(void)
         cfg.brake_decel_ms = prefs.getUShort("brake_decel_ms", BRAKE_DECEL_MS_DEFAULT);
         cfg.rev_wait_ms = prefs.getUShort("rev_wait_ms", REVERSE_ZERO_WAIT_MS_DEFAULT);
         cfg.duty_limit = prefs.getUShort("duty_limit", DUTY_LIMIT_DEFAULT);
-        cfg.symmetry_diff = prefs.getUShort("symmetry_diff", SYMMETRY_DIFF_DEFAULT);
-        cfg.is_overload_code = prefs.getUShort("is_overload_code", IS_OVERLOAD_CODE_DEFAULT);
+        cfg.symmetry_diff_mv = prefs.getUShort("symmetry_diff_mv", SYMMETRY_DIFF_DEFAULT);
+        cfg.is_overload_mv = prefs.getUShort("is_overload_mv", IS_OVERLOAD_MV_DEFAULT);
         cfg.jog_up_ms = prefs.getUShort("jog_up_ms", JOG_RAMP_UP_MS_DEFAULT);
         cfg.jog_down_ms = prefs.getUShort("jog_down_ms", JOG_RAMP_DOWN_MS_DEFAULT);
         cfg.jog_duty_max = prefs.getUShort("jog_duty_max", JOG_DUTY_MAX_DEFAULT);
-        cfg.current_protect = prefs.getUChar("current_protect", CURRENT_PROTECT_ENABLE_DEFAULT);
+        cfg.rock_duty_limit = prefs.getUShort("rock_duty_limit", ROCK_DUTY_LIMIT_DEFAULT);
+        cfg.rock_accel_ms = prefs.getUShort("rock_accel_ms", ROCK_ACCEL_TIME_MS_DEFAULT);
+        cfg.rock_decel_ms = prefs.getUShort("rock_decel_ms", ROCK_DECEL_TIME_MS_DEFAULT);
+        cfg.is_rock_enable = prefs.getBool("rock_enable", (bool)ROCK_MODE_ENABLE_DEFAULT);
+        cfg.is_current_protect = prefs.getBool("current_protect", (bool)CURRENT_PROTECT_ENABLE_DEFAULT);
         prefs.end();
         config_apply_steps();
         log_printf("NVS config loaded");
@@ -153,11 +180,15 @@ void config_save(void)
     prefs.putUShort("brake_decel_ms", cfg.brake_decel_ms);
     prefs.putUShort("rev_wait_ms", cfg.rev_wait_ms);
     prefs.putUShort("duty_limit", cfg.duty_limit);
-    prefs.putUShort("symmetry_diff", cfg.symmetry_diff);
-    prefs.putUShort("is_overload_code", cfg.is_overload_code);
+    prefs.putUShort("symmetry_diff_mv", cfg.symmetry_diff_mv);
+    prefs.putUShort("is_overload_mv", cfg.is_overload_mv);
     prefs.putUShort("jog_up_ms", cfg.jog_up_ms);
     prefs.putUShort("jog_down_ms", cfg.jog_down_ms);
     prefs.putUShort("jog_duty_max", cfg.jog_duty_max);
-    prefs.putUChar("current_protect", cfg.current_protect);
+    prefs.putUShort("rock_duty_limit", cfg.rock_duty_limit);
+    prefs.putUShort("rock_accel_ms", cfg.rock_accel_ms);
+    prefs.putUShort("rock_decel_ms", cfg.rock_decel_ms);
+    prefs.putBool("rock_enable", cfg.is_rock_enable);
+    prefs.putBool("current_protect", cfg.is_current_protect);
     prefs.end();
 }

@@ -63,6 +63,7 @@ typedef unsigned long  u32;
 #define DECEL_TIME_MS_DEFAULT       1800UL       /* 松手后 100% -> 0 缓减速时间 */
 #define BRAKE_DECEL_MS_DEFAULT      300UL        /* 前进中按后退(前方危险) 100% -> 0 急减速归零时间 */
 #define REVERSE_ZERO_WAIT_MS_DEFAULT 300UL       /* 归零后等待时间, 再反向起步 */
+#define REVERSE_ZERO_WAIT_MIN_MS    200UL        /* 换向死区安全下限 ms, 防止过短引发直通或过流故障 */
 #define CMD_DEBOUNCE_MS             10           /* 指令防抖, 防遥控抖动; 兼顾极短点按 */
 
 /* 极短点按(点动)补偿: 缓加速下短按占空比太低无法起步, 松手时补一个最小可动脉冲 */
@@ -72,10 +73,24 @@ typedef unsigned long  u32;
 #define JOG_RAMP_DOWN_MS_DEFAULT    1000UL       /* 点动 最高速 -> 0 缓下降时间 ms */
 #define JOG_DUTY_MAX_DEFAULT        2500UL       /* 点动最高占空比 25% (约最低速 1 档典型值的 3/4), 固定不随档位变化 */
 
+/* 摇摇车模式: 原板 M+/M- 主动 FWD<->REV 交替且无松手, 周期稳定时自动识别.
+   识别后周期完全跟原板同步, 加减速斜率调大, 输出幅度钳位到网页设定的上限;
+   换向归零与死区仍沿用常规参数, 不做缩短, 避免安全裕度不足 */
+#define ROCK_MODE_ENABLE_DEFAULT    1            /* 1=启用摇摇车模式检测 */
+#define ROCK_DUTY_LIMIT_DEFAULT     5000UL       /* 摇摇模式最高占空比 50%, 网页可调并持久化 */
+#define ROCK_ACCEL_TIME_MS_DEFAULT  400UL        /* 摇摇模式 0 -> 100% 时间 ms */
+#define ROCK_DECEL_TIME_MS_DEFAULT  400UL        /* 摇摇模式 100% -> 0 时间 ms */
+#define ROCK_SAMPLE_COUNT           8            /* 半周期环形窗口长度 (至少 5) */
+#define ROCK_SWITCH_MIN_MS          80UL         /* 半周期下限 ms, 低于此值视为抖动 */
+#define ROCK_SWITCH_MAX_MS          2000UL       /* 半周期上限 ms, 超时视为非连续交替 */
+#define ROCK_TOL_PCT                20           /* 2 周期一致性判据: 比例容差 % */
+#define ROCK_TOL_ABS_MS             30           /* 2 周期一致性判据: 绝对容差 ms */
+#define ROCK_EXIT_MISS_MS           2            /* 连续 N 次半周期不一致则退出摇摇模式 */
+
 /* 特殊场景开关: 默认关闭的项需现场实测确认后再启用 */
 #define FAULT_REQUIRE_RELEASE_ENABLE 1           /* 过流故障恢复后须松手一次才允许起步 */
 #define DUAL_HIGH_FAULT_ENABLE       0           /* 1=检测到 M+/M- 同时为高时判输入异常 (仅松手为 0/0 时启用) */
-#define DUAL_HIGH_ADC_CODE           900         /* 双高异常判据 ADC 码 */
+#define DUAL_HIGH_MV                 8000UL      /* 双高异常判据电压 mV (约 900 码) */
 #define DYNAMIC_FULL_DUTY_ENABLE     1           /* 1=用实时电池电压归一化 M+/M- 占空比 (推荐, 适应 11~14.6V) */
 #define RECEIVER_OUTPUT_LOSS_PCT     97          /* 接收板输出相对电池电压的折算系数 %, 满档压降修正 */
 #define BATTERY_PROTECT_ENABLE       0           /* 1=启用电池欠压/过压保护 (需先标定分压) */
@@ -94,23 +109,20 @@ typedef unsigned long  u32;
 #define DIVIDER_TOP_K           100UL            /* 分压上臂 100k */
 #define DIVIDER_BOT_K           10UL             /* 分压下臂 10k */
 #define ADC_MAX_CODE            4095UL           /* 12 位 ADC 满码 */
-#define ADC_FULL_DUTY_CODE      ((u32)ADC_MAX_CODE * BOARD_VOLT_MV * DIVIDER_BOT_K \
-                                 / (DIVIDER_TOP_K + DIVIDER_BOT_K) / ADC_VREF_MV)  /* 约 1445 */
+#define ADC_FULL_DUTY_MV        BOARD_VOLT_MV    /* 满占空比对应电压 mV, 约 1445 码 */
 #define BATT_ADC_VALID_MV       3000UL           /* 电池 ADC 有效门槛 mV, 仅判断采样是否建立, 不是欠压阈值 */
-#define BATT_ADC_VALID_CODE     ((u32)BATT_ADC_VALID_MV * ADC_MAX_CODE * DIVIDER_BOT_K \
-                                 / (ADC_VREF_MV * (DIVIDER_TOP_K + DIVIDER_BOT_K)))  /* 约 338 码 */
 
-#define SYMMETRY_DIFF_DEFAULT   40               /* M+/M- 差值小于此值判松手, 约 3% 占空比 */
+#define SYMMETRY_DIFF_DEFAULT   350              /* M+/M- 差值小于此值(mV)判松手, 约 3% 占空比 */
 #define ADC_SAMPLE_INTERVAL_MS  5                /* 电池估算刷新周期 ms */
 #define ADC_SAMPLE_COUNT        2                /* 每通道采样次数, 也是 raw[] 数组长度; 结构体数组长度必须用编译期宏 */
 #define ADC_FILTER_SHIFT        1                /* 配置数组默认: 一阶滤波 new = (old + avg)/2 */
-#define TARGET_FROM_ADC(code, full_code) ((u32)(code) * DUTY_SCALE / (full_code))
+#define TARGET_FROM_MV(mv, full_mv) ((u32)(mv) * DUTY_SCALE / (full_mv))
 
 /*========================================================================
  * 五之二、ADC 通道结构体与配置
- *   raw[] = 每次大循环采 1 次后移位保存的最近 N 次采样, 长度由 ADC_SAMPLE_COUNT 宏定义;
- *           raw[0] 兼作当前有效码值 (raw[] 平均 + 一阶滤波后的结果)
- *   human = 由 raw[0] 换算的实际电压 mV (整数, 无小数)
+ *   raw[] = 每次大循环采 1 次后环形顺序写入的最近 N 次原始 ADC 码, 长度由 ADC_SAMPLE_COUNT 宏定义;
+ *           写入位置由 adc_sample_all() 内的静态索引循环推进, 不做数组移位
+ *   human = raw[] 窗口平均 + 一阶滤波 + 分压换算后的电压 mV (整数, 无小数)
  *   filter_shift 可按通道分别配置滤波次数
  *========================================================================*/
 #define ADC_ATTENUATION_DEFAULT ADC_11db
@@ -125,8 +137,8 @@ typedef enum {
 
 typedef struct {
     u8  pin;                            /* GPIO 引脚 */
-    volatile u16 raw[ADC_SAMPLE_COUNT]; /* 每次大循环采 1 次移位保存; raw[0] 为当前有效码值 */
-    volatile u16 human;                 /* 换算后的电压 mV, 整数无小数 */
+    volatile u16 raw[ADC_SAMPLE_COUNT]; /* 每次大循环采 1 次环形写入的原始 ADC 码 */
+    volatile u16 human;                 /* 窗口平均 + 一阶滤波 + 换算后的电压 mV, 整数无小数 */
     u8  filter_shift;                   /* 一阶低通滤波次数: new=(old*(2^n-1)+avg)>>n */
     u16 divider_top_k;                  /* 分压上臂 kΩ */
     u16 divider_bot_k;                  /* 分压下臂 kΩ */
@@ -137,10 +149,10 @@ typedef struct {
  * 六、电流保护默认参数 (BTS7960 IS 脚, 未接线时保持关闭)
  *   IS 经 100k/10k 分压后送 GPIO3; 典型 RIS=1k 时 V_IS ≈ I/8.5
  *   20A -> 2.35V -> 分压后 0.214V -> ADC 约 265
- *   首次使用请串表标定 IS_OVERLOAD_CODE_DEFAULT
+ *   首次使用请串表标定 IS_OVERLOAD_MV_DEFAULT
  *========================================================================*/
 #define CURRENT_PROTECT_ENABLE_DEFAULT  0
-#define IS_OVERLOAD_CODE_DEFAULT        265
+#define IS_OVERLOAD_MV_DEFAULT          2350UL   /* 过流判据 IS 电压 mV (约 265 码, 对应 20A) */
 #define IS_DEBOUNCE_MS                  20
 #define FAULT_LOCK_MS                   2000UL
 
@@ -185,9 +197,9 @@ typedef struct {
 #define BATT_LONG_LOAD_MS               30000UL  /* 连续带载超过 30s 开始跟随 */
 
 #define BATT_CURRENT_SENSE_ENABLE       0        /* 1=启用 BTS7960 IS 电流估算 (需先标定) */
-#define BATT_IS_ZERO_CODE               20       /* IS 零点 ADC 码 */
-#define BATT_IS_IDLE_MARGIN             15       /* IS 超过零点+此值判为带载 */
-#define BATT_IS_MA_PER_CODE             40UL     /* 每 ADC 码对应 mA, 串表标定 */
+#define BATT_IS_ZERO_MV                 180UL    /* IS 零点电压 mV (约 20 码) */
+#define BATT_IS_IDLE_MARGIN_MV          130UL    /* IS 超过零点+此值(mV)判为带载 */
+#define BATT_IS_MA_PER_10MV             45UL     /* 每 10mV 对应 mA, 串表标定 */
 #define BATT_R_INT_DEFAULT_MOHM         40UL     /* 估算电池内阻 mΩ */
 #define BATT_R_INT_MIN_MOHM             10UL
 #define BATT_R_INT_MAX_MOHM             200UL
@@ -220,24 +232,33 @@ typedef struct {
 #define LOG_BUF_LINES           60               /* 网页可回溯的历史日志条数 */
 #define LOG_LINE_LEN            128
 #define CONFIG_NVS_NAMESPACE    "rc_car_cfg"     /* NVS 命名空间 (最多 15 字符) */
-#define CONFIG_VERSION          8                /* 参数结构版本, 变更时递增并重新初始化 */
+#define CONFIG_VERSION          10               /* 参数结构版本, 变更时递增并重新初始化 */
 
 /*========================================================================
- * 八、命令与状态枚举
+ * 八、命令与状态枚举 (强类型, 不允许用任意整数赋值)
  *========================================================================*/
-#define CMD_STOP                0
-#define CMD_FWD                 1
-#define CMD_REV                 2
+typedef enum {
+    CMD_STOP = 0,
+    CMD_FWD,
+    CMD_REV
+} MotorCommand;
 
-#define ST_STOP                 0
-#define ST_ACCEL                1
-#define ST_RUN                  2
-#define ST_DECEL                3
-#define ST_REV_PREPARE          4
-#define ST_REV_WAIT             5
-#define ST_FAULT                6
-#define ST_BRAKE_DECEL          7
-#define ST_JOG                  8
+typedef enum {
+    ST_STOP = 0,
+    ST_ACCEL,
+    ST_RUN,
+    ST_DECEL,
+    ST_REV_PREPARE,
+    ST_REV_WAIT,
+    ST_FAULT,
+    ST_BRAKE_DECEL,
+    ST_JOG
+} MotorState;
+
+typedef enum {
+    ROCK_IDLE = 0,
+    ROCK_ACTIVE
+} RockMode;
 
 /*========================================================================
  * 九、运行参数配置结构 (持久化到 NVS)
@@ -248,12 +269,16 @@ typedef struct {
     u16 brake_decel_ms;
     u16 rev_wait_ms;
     u16 duty_limit;
-    u16 symmetry_diff;
-    u16 is_overload_code;
+    u16 symmetry_diff_mv;
+    u16 is_overload_mv;
     u16 jog_up_ms;
     u16 jog_down_ms;
     u16 jog_duty_max;
-    u8  current_protect;
+    u16 rock_duty_limit;
+    u16 rock_accel_ms;
+    u16 rock_decel_ms;
+    bool is_rock_enable;
+    bool is_current_protect;
 } Config;
 
 extern Config cfg;

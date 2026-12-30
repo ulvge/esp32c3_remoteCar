@@ -5,6 +5,7 @@
 #include "motor.h"
 #include "battery.h"
 #include "gear.h"
+#include "rock.h"
 #include "logger.h"
 #include "web_page.h"
 #include <WiFi.h>
@@ -17,14 +18,22 @@ static WebServer server(HTTP_PORT);
 static DNSServer dnsServer;
 static WiFiServer sseServer(SSE_PORT);
 static WiFiClient sseClient;
-static u32 sse_last_seq = 0;
-static u32 sse_last_push_ms = 0;
-static bool sse_write_ok = true;
+/* SSE 推送状态 */
+typedef struct {
+    u32 last_seq;
+    u32 last_push_ms;
+    bool is_write_ok;
+} SseState;
 
 /* 单密码登录: 会话令牌同时用于 Cookie 与 SSE 鉴权 (设备重启后失效) */
-static char web_session_token[33];
-static u8  web_ota_upload_auth = 0;
-static u8  web_ota_upload_ok = 0;
+typedef struct {
+    char token[33];
+    bool is_ota_upload_auth;
+    bool is_ota_upload_ok;
+} WebAuthState;
+
+static SseState g_sse = { 0, 0, true };
+static WebAuthState g_web_auth = { "", false, false };
 
 static void generate_session_token(void)
 {
@@ -41,42 +50,42 @@ static void generate_session_token(void)
     {
         for (j = 0; j < 8; j++)
         {
-            web_session_token[i * 8 + j] = hex[(rnd[i] >> (j * 4)) & 0x0F];
+            g_web_auth.token[i * 8 + j] = hex[(rnd[i] >> (j * 4)) & 0x0F];
         }
     }
-    web_session_token[32] = '\0';
+    g_web_auth.token[32] = '\0';
 }
 
-static u8 web_auth_check(void)
+static bool web_auth_check(void)
 {
     String cookie;
 
-    if (web_session_token[0] == '\0')
+    if (g_web_auth.token[0] == '\0')
     {
-        return 0;
+        return false;
     }
     cookie = server.header(WEB_SESSION_COOKIE);
-    if (cookie.length() == 32 && cookie.equals(web_session_token))
+    if (cookie.length() == 32 && cookie.equals(g_web_auth.token))
     {
-        return 1;
+        return true;
     }
-    return 0;
+    return false;
 }
 
 static void web_send_session_cookie(void)
 {
-    String header = String(WEB_SESSION_COOKIE) + "=" + web_session_token
+    String header = String(WEB_SESSION_COOKIE) + "=" + g_web_auth.token
                     + "; Path=/; Max-Age=" + String(WEB_SESSION_MAX_AGE);
 
     server.sendHeader("Set-Cookie", header);
 }
 
-static void web_auth_deny(u8 wrong_password)
+static void web_auth_deny(bool is_wrong_password)
 {
     String html = FPSTR(LOGIN_PAGE_HTML);
     String tip = "请输入访问密码";
 
-    if (wrong_password)
+    if (is_wrong_password)
     {
         tip = "密码错误，请重新输入";
     }
@@ -85,25 +94,25 @@ static void web_auth_deny(u8 wrong_password)
     server.send(401, "text/html; charset=utf-8", html);
 }
 
-static u8 sse_token_matches(const String &req)
+static bool sse_token_matches(const String &req)
 {
     int pos = req.indexOf("token=");
     String token;
 
-    if (pos < 0 || web_session_token[0] == '\0')
+    if (pos < 0 || g_web_auth.token[0] == '\0')
     {
-        return 0;
+        return false;
     }
     token = req.substring(pos + 6, pos + 6 + 32);
     if (token.length() != 32)
     {
-        return 0;
+        return false;
     }
-    if (token.equals(web_session_token))
+    if (token.equals(g_web_auth.token))
     {
-        return 1;
+        return true;
     }
-    return 0;
+    return false;
 }
 
 /*========================================================================
@@ -122,29 +131,29 @@ static void sse_send_log_cb(const LogLine &line)
     size_t n = sse_send_log(sseClient, line);
     if (n == 0)
     {
-        sse_write_ok = false;
+        g_sse.is_write_ok = false;
     }
     else
     {
-        sse_last_seq = line.seq;
+        g_sse.last_seq = line.seq;
     }
 }
 
 static size_t sse_send_status(WiFiClient &client)
 {
-    u32 duty_int = g_duty / 100;
-    u32 duty_frac = g_duty % 100;
-    u32 target_int = g_target / 100;
-    u32 target_frac = g_target % 100;
-    u32 src_int = g_gear_src_duty / 100;
-    u32 src_frac = g_gear_src_duty % 100;
+    u32 duty_int = g_motor.duty / 100;
+    u32 duty_frac = g_motor.duty % 100;
+    u32 target_int = g_motor.target / 100;
+    u32 target_frac = g_motor.target % 100;
+    u32 src_int = g_gear.src_duty / 100;
+    u32 src_frac = g_gear.src_duty % 100;
     const char *dir_name = "STOP";
 
-    if (g_cmd_stable == CMD_FWD)
+    if (g_cmd.stable == CMD_FWD)
     {
         dir_name = "FWD";
     }
-    else if (g_cmd_stable == CMD_REV)
+    else if (g_cmd.stable == CMD_REV)
     {
         dir_name = "REV";
     }
@@ -152,9 +161,9 @@ static size_t sse_send_status(WiFiClient &client)
     return client.printf("event: status\ndata: "
                          "{\"run_ms\":%lu,\"state\":%u,\"state_name\":\"%s\","
                          "\"dir\":%u,\"dir_name\":\"%s\",\"duty\":%lu.%02lu,"
-                         "\"target\":%lu.%02lu,\"adc_fwd\":%u,\"adc_rev\":%u,"
+                         "\"target\":%lu.%02lu,"
                          "\"adc_fwd_mv\":%u,\"adc_rev_mv\":%u,"
-                         "\"rel\":%u,\"is\":%u,\"is_mv\":%u,\"adc_batt\":%u,"
+                         "\"rel\":%u,\"is_mv\":%u,\"adc_batt_mv\":%u,"
                          "\"batt_mv\":%u,\"soc\":%u.%u,\"ocv_mv\":%u,\"sag_mv\":%u,"
                          "\"cur_ma\":%lu,\"r_mohm\":%u,\"rest_ms\":%u,"
                          "\"batt_loaded\":%u,\"batt_charging\":%u,"
@@ -162,40 +171,42 @@ static size_t sse_send_status(WiFiClient &client)
                          "\"gear_accel_ms\":%u,\"gear_decel_ms\":%u,"
                          "\"gear_learn_active\":%u,\"gear_learn_count\":%u,"
                          "\"heap\":%u,\"clients\":%u,\"ota_lock\":%u,"
-                         "\"brake_req\":%u,\"accel_ms\":%u,\"decel_ms\":%u}\n\n",
+                         "\"brake_req\":%u,\"accel_ms\":%u,\"decel_ms\":%u,"
+                         "\"rock_active\":%u,\"rock_period_ms\":%u,\"rock_half_ms\":%u,"
+                         "\"rock_limit\":%u}\n\n",
                          (unsigned long)millis(),
-                         (unsigned)g_state, state_name[g_state],
-                         (unsigned)g_dir, dir_name,
+                         (unsigned)g_motor.state, state_name[g_motor.state],
+                         (unsigned)g_motor.dir, dir_name,
                          (unsigned long)duty_int, (unsigned long)duty_frac,
                          (unsigned long)target_int, (unsigned long)target_frac,
                          (unsigned)g_adc_fwd, (unsigned)g_adc_rev,
-                         (unsigned)g_adc_channels[ADC_CH_RECEIVER_M_PLUS].human,
-                         (unsigned)g_adc_channels[ADC_CH_RECEIVER_M_MINUS].human,
-                         (unsigned)g_release_level, (unsigned)g_adc_is,
-                         (unsigned)g_adc_channels[ADC_CH_BTS7960_CURRENT_SENSE].human,
+                         (unsigned)g_motor.release_level,
+                         (unsigned)g_adc_is,
                          (unsigned)g_adc_batt,
-                         (unsigned)g_batt_mv,
-                         (unsigned)(g_batt_soc_x10 / 10), (unsigned)(g_batt_soc_x10 % 10),
-                         (unsigned)g_batt_ocv_mv, (unsigned)g_batt_sag_mv,
-                         (unsigned long)g_batt_current_ma,
-                         (unsigned)g_batt_r_mohm, (unsigned)g_batt_rest_ms,
-                         (unsigned)g_batt_loaded, (unsigned)g_batt_charging,
-                         (unsigned)g_gear_current,
+                         (unsigned)g_battery.mv,
+                         (unsigned)(g_battery.soc_x10 / 10), (unsigned)(g_battery.soc_x10 % 10),
+                         (unsigned)g_battery.ocv_mv, (unsigned)g_battery.sag_mv,
+                         (unsigned long)g_battery.current_ma,
+                         (unsigned)g_battery.r_mohm, (unsigned)g_battery.rest_ms,
+                         (unsigned)g_battery.is_loaded, (unsigned)g_battery.is_charging,
+                         (unsigned)g_gear.current,
                          (unsigned long)src_int, (unsigned long)src_frac,
                          (unsigned)gear_get_accel_ms(), (unsigned)gear_get_decel_ms(),
-                         (unsigned)g_gear_learn_active, (unsigned)g_gear_learn_count,
+                         (unsigned)g_gear.is_learn_active, (unsigned)g_gear.learn_count,
                          (unsigned)ESP.getFreeHeap(),
                          (unsigned)WiFi.softAPgetStationNum(),
-                         (unsigned)g_ota_lock,
-                         (unsigned)g_brake_request,
-                         (unsigned)cfg.accel_ms, (unsigned)cfg.decel_ms);
+                         (unsigned)g_motor.is_ota_lock,
+                         (unsigned)g_motor.is_brake_request,
+                         (unsigned)cfg.accel_ms, (unsigned)cfg.decel_ms,
+                         (unsigned)rock_is_active(), (unsigned)g_rock.period_ms,
+                         (unsigned)g_rock.half_ms, (unsigned)cfg.rock_duty_limit);
 }
 
 static void sse_accept_client(void)
 {
     String req;
     u32 last = 0;
-    u8 auth_ok = 0;
+    bool is_auth_ok = false;
     int pos;
     int i;
 
@@ -214,7 +225,7 @@ static void sse_accept_client(void)
     }
     if (sse_token_matches(req))
     {
-        auth_ok = 1;
+        is_auth_ok = true;
     }
 
     /* 读取剩余请求头, 支持浏览器自动带上的 Last-Event-ID */
@@ -232,7 +243,7 @@ static void sse_accept_client(void)
         }
     }
 
-    if (!auth_ok)
+    if (!is_auth_ok)
     {
         sseClient.println("HTTP/1.1 401 Unauthorized");
         sseClient.println("Content-Length: 0");
@@ -249,15 +260,15 @@ static void sse_accept_client(void)
     sseClient.println("Access-Control-Allow-Origin: *");
     sseClient.println();
 
-    sse_last_seq = last;
-    sse_write_ok = true;
+    g_sse.last_seq = last;
+    g_sse.is_write_ok = true;
     logger_foreach_after(last, sse_send_log_cb);
     if (last >= logger_get_seq())
     {
-        sse_last_seq = last;
+        g_sse.last_seq = last;
     }
 
-    sse_last_push_ms = 0;
+    g_sse.last_push_ms = 0;
     log_printf("Web monitor connected");
 }
 
@@ -272,20 +283,20 @@ static void sse_tick(void)
         return;
     }
 
-    if (sse_last_seq < logger_get_seq())
+    if (g_sse.last_seq < logger_get_seq())
     {
-        sse_write_ok = true;
-        logger_foreach_after(sse_last_seq, sse_send_log_cb);
-        if (!sse_write_ok)
+        g_sse.is_write_ok = true;
+        logger_foreach_after(g_sse.last_seq, sse_send_log_cb);
+        if (!g_sse.is_write_ok)
         {
             sseClient.stop();
             return;
         }
     }
 
-    if (now - sse_last_push_ms >= STATUS_PUSH_MS)
+    if (now - g_sse.last_push_ms >= STATUS_PUSH_MS)
     {
-        sse_last_push_ms = now;
+        g_sse.last_push_ms = now;
         if (sse_send_status(sseClient) == 0)
         {
             sseClient.stop();
@@ -329,7 +340,7 @@ static void handle_auth_token(void)
         web_auth_deny(0);
         return;
     }
-    server.send(200, "text/plain; charset=utf-8", web_session_token);
+    server.send(200, "text/plain; charset=utf-8", g_web_auth.token);
 }
 
 static void handle_root(void)
@@ -349,8 +360,8 @@ static void handle_root(void)
 
 static void handle_status(void)
 {
-    u32 duty_int = g_duty / 100;
-    u32 duty_frac = g_duty % 100;
+    u32 duty_int = g_motor.duty / 100;
+    u32 duty_frac = g_motor.duty % 100;
     String out;
 
     if (!web_auth_check())
@@ -360,25 +371,22 @@ static void handle_status(void)
     }
 
     out = "{";
-    out += "\"state\":" + String(g_state) + ",";
-    out += "\"dir\":" + String(g_dir) + ",";
+    out += "\"state\":" + String(g_motor.state) + ",";
+    out += "\"dir\":" + String(g_motor.dir) + ",";
     out += "\"duty\":" + String(duty_int) + "." + String(duty_frac) + ",";
-    out += "\"adc_fwd\":" + String(g_adc_fwd) + ",";
-    out += "\"adc_rev\":" + String(g_adc_rev) + ",";
-    out += "\"adc_fwd_mv\":" + String(g_adc_channels[ADC_CH_RECEIVER_M_PLUS].human) + ",";
-    out += "\"adc_rev_mv\":" + String(g_adc_channels[ADC_CH_RECEIVER_M_MINUS].human) + ",";
-    out += "\"rel\":" + String(g_release_level) + ",";
-    out += "\"is\":" + String(g_adc_is) + ",";
-    out += "\"is_mv\":" + String(g_adc_channels[ADC_CH_BTS7960_CURRENT_SENSE].human) + ",";
-    out += "\"adc_batt\":" + String(g_adc_batt) + ",";
-    out += "\"batt_mv\":" + String(g_batt_mv) + ",";
-    out += "\"soc\":" + String(g_batt_soc_x10 / 10) + "." + String(g_batt_soc_x10 % 10) + ",";
-    out += "\"ocv_mv\":" + String(g_batt_ocv_mv) + ",";
-    out += "\"batt_loaded\":" + String(g_batt_loaded) + ",";
-    out += "\"batt_charging\":" + String(g_batt_charging) + ",";
-    out += "\"gear\":" + String(g_gear_current) + ",";
-    out += "\"src_duty\":" + String(g_gear_src_duty / 100) + "." + String(g_gear_src_duty % 100) + ",";
-    out += "\"ota_lock\":" + String(g_ota_lock);
+    out += "\"adc_fwd_mv\":" + String(g_adc_fwd) + ",";
+    out += "\"adc_rev_mv\":" + String(g_adc_rev) + ",";
+    out += "\"rel\":" + String(g_motor.release_level) + ",";
+    out += "\"is_mv\":" + String(g_adc_is) + ",";
+    out += "\"adc_batt_mv\":" + String(g_adc_batt) + ",";
+    out += "\"batt_mv\":" + String(g_battery.mv) + ",";
+    out += "\"soc\":" + String(g_battery.soc_x10 / 10) + "." + String(g_battery.soc_x10 % 10) + ",";
+    out += "\"ocv_mv\":" + String(g_battery.ocv_mv) + ",";
+    out += "\"batt_loaded\":" + String(g_battery.is_loaded) + ",";
+    out += "\"batt_charging\":" + String(g_battery.is_charging) + ",";
+    out += "\"gear\":" + String(g_gear.current) + ",";
+    out += "\"src_duty\":" + String(g_gear.src_duty / 100) + "." + String(g_gear.src_duty % 100) + ",";
+    out += "\"ota_lock\":" + String(g_motor.is_ota_lock);
     out += "}";
 
     server.send(200, "application/json; charset=utf-8", out);
@@ -400,12 +408,16 @@ static void handle_config_get(void)
     out += "\"brake_decel_ms\":" + String(cfg.brake_decel_ms) + ",";
     out += "\"rev_wait_ms\":" + String(cfg.rev_wait_ms) + ",";
     out += "\"duty_limit\":" + String(cfg.duty_limit) + ",";
-    out += "\"symmetry_diff\":" + String(cfg.symmetry_diff) + ",";
+    out += "\"symmetry_diff_mv\":" + String(cfg.symmetry_diff_mv) + ",";
     out += "\"jog_up_ms\":" + String(cfg.jog_up_ms) + ",";
     out += "\"jog_down_ms\":" + String(cfg.jog_down_ms) + ",";
     out += "\"jog_duty_max\":" + String(cfg.jog_duty_max) + ",";
-    out += "\"current_protect\":" + String(cfg.current_protect) + ",";
-    out += "\"is_overload_code\":" + String(cfg.is_overload_code);
+    out += "\"rock_enable\":" + String(cfg.is_rock_enable) + ",";
+    out += "\"rock_duty_limit\":" + String(cfg.rock_duty_limit) + ",";
+    out += "\"rock_accel_ms\":" + String(cfg.rock_accel_ms) + ",";
+    out += "\"rock_decel_ms\":" + String(cfg.rock_decel_ms) + ",";
+    out += "\"current_protect\":" + String(cfg.is_current_protect) + ",";
+    out += "\"is_overload_mv\":" + String(cfg.is_overload_mv);
     out += "}";
 
     server.send(200, "application/json; charset=utf-8", out);
@@ -438,8 +450,8 @@ static void handle_config_save(void)
     idx = body.indexOf("\"duty_limit\"");
     if (idx >= 0) cfg.duty_limit = (u16)atol(body.c_str() + idx + 13);
 
-    idx = body.indexOf("\"symmetry_diff\"");
-    if (idx >= 0) cfg.symmetry_diff = (u16)atol(body.c_str() + idx + 16);
+    idx = body.indexOf("\"symmetry_diff_mv\"");
+    if (idx >= 0) cfg.symmetry_diff_mv = (u16)atol(body.c_str() + idx + 19);
 
     idx = body.indexOf("\"jog_up_ms\"");
     if (idx >= 0) cfg.jog_up_ms = (u16)atol(body.c_str() + idx + 12);
@@ -450,17 +462,32 @@ static void handle_config_save(void)
     idx = body.indexOf("\"jog_duty_max\"");
     if (idx >= 0) cfg.jog_duty_max = (u16)atol(body.c_str() + idx + 15);
 
-    idx = body.indexOf("\"current_protect\"");
-    if (idx >= 0) cfg.current_protect = (u8)atoi(body.c_str() + idx + 18);
+    idx = body.indexOf("\"rock_enable\"");
+    if (idx >= 0) cfg.is_rock_enable = (bool)atoi(body.c_str() + idx + 14);
 
-    idx = body.indexOf("\"is_overload_code\"");
-    if (idx >= 0) cfg.is_overload_code = (u16)atol(body.c_str() + idx + 19);
+    idx = body.indexOf("\"rock_duty_limit\"");
+    if (idx >= 0) cfg.rock_duty_limit = (u16)atol(body.c_str() + idx + 18);
+
+    idx = body.indexOf("\"rock_accel_ms\"");
+    if (idx >= 0) cfg.rock_accel_ms = (u16)atol(body.c_str() + idx + 16);
+
+    idx = body.indexOf("\"rock_decel_ms\"");
+    if (idx >= 0) cfg.rock_decel_ms = (u16)atol(body.c_str() + idx + 16);
+
+    idx = body.indexOf("\"current_protect\"");
+    if (idx >= 0) cfg.is_current_protect = (bool)atoi(body.c_str() + idx + 18);
+
+    idx = body.indexOf("\"is_overload_mv\"");
+    if (idx >= 0) cfg.is_overload_mv = (u16)atol(body.c_str() + idx + 17);
 
     config_save();
     log_printf("Config saved: acc=%u dec=%u brk=%u wait=%u lim=%u sym=%u jog=%u/%u/%u cp=%u is=%u",
                cfg.accel_ms, cfg.decel_ms, cfg.brake_decel_ms, cfg.rev_wait_ms,
-               cfg.duty_limit, cfg.symmetry_diff, cfg.jog_up_ms, cfg.jog_down_ms,
-               cfg.jog_duty_max, cfg.current_protect, cfg.is_overload_code);
+               cfg.duty_limit, cfg.symmetry_diff_mv, cfg.jog_up_ms, cfg.jog_down_ms,
+               cfg.jog_duty_max, (unsigned)cfg.is_current_protect, cfg.is_overload_mv);
+    log_printf("Rock cfg: en=%u limit=%u%% acc=%u dec=%u wait_min=%u",
+               (unsigned)cfg.is_rock_enable, (unsigned)(cfg.rock_duty_limit / 100),
+               cfg.rock_accel_ms, cfg.rock_decel_ms, (unsigned)REVERSE_ZERO_WAIT_MIN_MS);
     server.send(200, "text/plain; charset=utf-8", "参数已保存并生效");
 }
 
@@ -519,9 +546,9 @@ static void handle_ota_upload(void)
 
     if (upload.status == UPLOAD_FILE_START)
     {
-        web_ota_upload_auth = web_auth_check();
-        web_ota_upload_ok = 0;
-        if (!web_ota_upload_auth)
+        g_web_auth.is_ota_upload_auth = web_auth_check();
+        g_web_auth.is_ota_upload_ok = false;
+        if (!g_web_auth.is_ota_upload_auth)
         {
             return;
         }
@@ -529,29 +556,29 @@ static void handle_ota_upload(void)
         log_printf("OTA upload start, size=%u", (unsigned)upload.totalSize);
         if (!Update.begin(UPDATE_SIZE_UNKNOWN))
         {
-            web_ota_upload_ok = 0;
+            g_web_auth.is_ota_upload_ok = false;
             Update.printError(Serial);
         }
         else
         {
-            web_ota_upload_ok = 1;
+            g_web_auth.is_ota_upload_ok = true;
         }
     }
     else if (upload.status == UPLOAD_FILE_WRITE)
     {
-        if (!web_ota_upload_auth || !web_ota_upload_ok)
+        if (!g_web_auth.is_ota_upload_auth || !g_web_auth.is_ota_upload_ok)
         {
             return;
         }
         if (Update.write(upload.buf, upload.currentSize) != upload.currentSize)
         {
-            web_ota_upload_ok = 0;
+            g_web_auth.is_ota_upload_ok = false;
             Update.printError(Serial);
         }
     }
     else if (upload.status == UPLOAD_FILE_END)
     {
-        if (!web_ota_upload_auth || !web_ota_upload_ok)
+        if (!g_web_auth.is_ota_upload_auth || !g_web_auth.is_ota_upload_ok)
         {
             return;
         }
@@ -561,7 +588,7 @@ static void handle_ota_upload(void)
         }
         else
         {
-            web_ota_upload_ok = 0;
+            g_web_auth.is_ota_upload_ok = false;
             Update.printError(Serial);
         }
     }
@@ -569,12 +596,12 @@ static void handle_ota_upload(void)
 
 static void handle_ota_post(void)
 {
-    if (!web_auth_check() || !web_ota_upload_auth)
+    if (!web_auth_check() || !g_web_auth.is_ota_upload_auth)
     {
         web_auth_deny(0);
         return;
     }
-    if (web_ota_upload_ok && Update.isFinished())
+    if (g_web_auth.is_ota_upload_ok && Update.isFinished())
     {
         server.send(200, "text/plain; charset=utf-8", "升级成功，正在重启");
         delay(200);

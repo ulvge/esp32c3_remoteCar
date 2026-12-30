@@ -117,13 +117,14 @@ button.warn{background:#b45309}
 <div class="item"><div class="k">电池端电压 / 估算 OCV</div><div class="v" id="batt">- / - V</div></div>
 <div class="item"><div class="k">电池状态 / 静置计时</div><div class="v" id="batt_state">-</div></div>
 <div class="item"><div class="k">压降补偿 / 估算电流</div><div class="v" id="sag">-</div></div>
-<div class="item"><div class="k">M+ / M- ADC (电压 mV)</div><div class="v" id="adc">- / -</div></div>
+<div class="item"><div class="k">M+ / M- 滤波电压</div><div class="v" id="adc">- / -</div></div>
 <div class="item"><div class="k">松手电平 REL</div><div class="v" id="rel">-</div></div>
-<div class="item"><div class="k">IS 电流 ADC (电压 mV)</div><div class="v" id="is">-</div></div>
+<div class="item"><div class="k">IS 滤波电压</div><div class="v" id="is">-</div></div>
 <div class="item"><div class="k">反向急减速中</div><div class="v" id="brake">-</div></div>
+<div class="item"><div class="k">摇摇车模式 / 周期</div><div class="v" id="rock">-</div></div>
 <div class="item"><div class="k">客户端 / 空闲内存</div><div class="v" id="mem">- / -</div></div>
 </div>
-<div class="tip" id="relhint">REL 接近 0 表示原车松手为 0/0；接近当前电池电压对应 ADC 码表示 12/12。电量按静置 OCV + 带载压降补偿估算，静置 5 秒后最准</div>
+<div class="tip" id="relhint">REL 接近 0 表示原车松手为 0/0；接近当前电池端电压表示 12/12。电量按静置 OCV + 带载压降补偿估算，静置 5 秒后最准</div>
 </div>
 
 <div class="card">
@@ -132,14 +133,18 @@ button.warn{background:#b45309}
 <div><label>缓加速时间 ms (起步)</label><input id="accel_ms" type="number" min="100" max="10000"></div>
 <div><label>缓减速时间 ms (松手)</label><input id="decel_ms" type="number" min="100" max="10000"></div>
 <div><label>反向急减速归零 ms (前进中按后退)</label><input id="brake_decel_ms" type="number" min="50" max="5000"></div>
-<div><label>归零后换向等待 ms</label><input id="rev_wait_ms" type="number" min="50" max="5000"></div>
+<div><label>归零后换向等待 ms (安全下限 200)</label><input id="rev_wait_ms" type="number" min="200" max="5000"></div>
 <div><label>最大占空比 %</label><input id="duty_limit_pct" type="number" min="1" max="100"></div>
-<div><label>松手对称判据 ADC 码</label><input id="symmetry_diff" type="number" min="1" max="500"></div>
+<div><label>松手对称判据 mV</label><input id="symmetry_diff_mv" type="number" min="10" max="4000"></div>
 <div><label>点动缓上升 ms (0→最高速)</label><input id="jog_up_ms" type="number" min="100" max="3000"></div>
 <div><label>点动缓下降 ms (最高速→0)</label><input id="jog_down_ms" type="number" min="100" max="3000"></div>
 <div><label>点动最高占空比 % (固定低速上限)</label><input id="jog_duty_max_pct" type="number" min="5" max="50"></div>
+<div><label>摇摇车模式 0=关 1=开</label><input id="rock_enable" type="number" min="0" max="1"></div>
+<div><label>摇摇车最高占空比 % (UI 可调并持久化)</label><input id="rock_duty_limit_pct" type="number" min="5" max="100"></div>
+<div><label>摇摇车加速时间 ms</label><input id="rock_accel_ms" type="number" min="100" max="3000"></div>
+<div><label>摇摇车减速时间 ms</label><input id="rock_decel_ms" type="number" min="100" max="3000"></div>
 <div><label>过流保护 0=关 1=开</label><input id="current_protect" type="number" min="0" max="1"></div>
-<div><label>过流阈值 IS ADC 码</label><input id="is_overload_code" type="number" min="1" max="4095"></div>
+<div><label>过流阈值 IS 电压 mV</label><input id="is_overload_mv" type="number" min="1" max="30000"></div>
 </div>
 <button id="btn_save">保存参数并生效</button>
 <button id="btn_gear_learn" class="sec">学习遥控档位 (依次按住每个档位 ≥0.5s，共 __GEAR_COUNT__ 档)</button>
@@ -191,12 +196,16 @@ function applyCfg(c){
   el('brake_decel_ms').value = c.brake_decel_ms;
   el('rev_wait_ms').value = c.rev_wait_ms;
   el('duty_limit_pct').value = Math.round(c.duty_limit / 100);
-  el('symmetry_diff').value = c.symmetry_diff;
+  el('symmetry_diff_mv').value = c.symmetry_diff_mv;
   el('jog_up_ms').value = c.jog_up_ms;
   el('jog_down_ms').value = c.jog_down_ms;
   el('jog_duty_max_pct').value = Math.round(c.jog_duty_max / 100);
+  el('rock_enable').value = c.rock_enable;
+  el('rock_duty_limit_pct').value = Math.round(c.rock_duty_limit / 100);
+  el('rock_accel_ms').value = c.rock_accel_ms;
+  el('rock_decel_ms').value = c.rock_decel_ms;
   el('current_protect').value = c.current_protect;
-  el('is_overload_code').value = c.is_overload_code;
+  el('is_overload_mv').value = c.is_overload_mv;
 }
 
 function connect(){
@@ -235,13 +244,18 @@ function startSse(token){
       el('batt_state').textContent = '静置 ' + (s.rest_ms / 1000).toFixed(1) + 's';
     }
     el('sag').textContent = s.sag_mv + ' mV / ' + Math.round(s.cur_ma) + ' mA';
-    el('adc').textContent = s.adc_fwd + ' / ' + s.adc_rev + ' (' + s.adc_fwd_mv + ' / ' + s.adc_rev_mv + ' mV)';
-    el('rel').textContent = s.rel;
-    el('is').textContent = s.is + ' (' + s.is_mv + ' mV)';
+    el('adc').textContent = s.adc_fwd_mv + ' / ' + s.adc_rev_mv + ' mV';
+    el('rel').textContent = s.rel + ' mV';
+    el('is').textContent = s.is_mv + ' mV';
     if (s.brake_req){
       el('brake').textContent = '是 (急减速)';
     } else {
       el('brake').textContent = '否';
+    }
+    if (s.rock_active){
+      el('rock').textContent = '已识别 / ' + s.rock_period_ms + ' ms (半周期 ' + s.rock_half_ms + ' ms, 上限 ' + Math.round(s.rock_limit / 100) + '%)';
+    } else {
+      el('rock').textContent = '未识别';
     }
     if (s.gear_learn_active){
       el('learnhint').textContent = '档位学习中：已采集 ' + s.gear_learn_count + ' / __GEAR_COUNT__ 档';
@@ -275,12 +289,16 @@ el('btn_save').onclick = function(){
     brake_decel_ms: Number(el('brake_decel_ms').value),
     rev_wait_ms: Number(el('rev_wait_ms').value),
     duty_limit: Number(el('duty_limit_pct').value) * 100,
-    symmetry_diff: Number(el('symmetry_diff').value),
+    symmetry_diff_mv: Number(el('symmetry_diff_mv').value),
     jog_up_ms: Number(el('jog_up_ms').value),
     jog_down_ms: Number(el('jog_down_ms').value),
     jog_duty_max: Number(el('jog_duty_max_pct').value) * 100,
+    rock_enable: Number(el('rock_enable').value),
+    rock_duty_limit: Number(el('rock_duty_limit_pct').value) * 100,
+    rock_accel_ms: Number(el('rock_accel_ms').value),
+    rock_decel_ms: Number(el('rock_decel_ms').value),
     current_protect: Number(el('current_protect').value),
-    is_overload_code: Number(el('is_overload_code').value)
+    is_overload_mv: Number(el('is_overload_mv').value)
   };
   fetch('/api/config', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(c)})
     .then(function(r){ return r.text(); })

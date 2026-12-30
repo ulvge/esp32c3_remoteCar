@@ -18,19 +18,19 @@
 static const u8 accel_scale[GEAR_COUNT] = GEAR_ACCEL_SCALE_TABLE;
 static const u8 decel_scale[GEAR_COUNT] = GEAR_DECEL_SCALE_TABLE;
 
-volatile u8  g_gear_current = GEAR_DEFAULT;
-volatile u16 g_gear_src_duty = 0;
-volatile u8  g_gear_learn_active = 0;
-volatile u8  g_gear_learn_done = 0;
-volatile u8  g_gear_learn_count = 0;
+/* 内部档位识别与学习状态 */
+typedef struct {
+    u16 thresholds[GEAR_COUNT - 1];
+    u16 learned_levels[GEAR_COUNT];
+    u16 learn_start_duty;
+    u16 learn_hold_ms;
+    bool is_learn_captured;
+    u16 src_ema;
+    u16 confirm_ms;
+} GearState;
 
-static u16 g_gear_thresholds[GEAR_COUNT - 1];
-static u16 g_learned_levels[GEAR_COUNT];
-static u16 g_learn_start_duty = 0;
-static u16 g_learn_hold_ms = 0;
-static u8  g_learn_captured = 0;
-static u16 g_gear_src_ema = 0;
-static u16 g_gear_confirm_ms = 0;
+GearStatus g_gear = { GEAR_DEFAULT, 0, false, false, 0 };
+static GearState g_gear_state = { {0}, {0}, 0, 0, 0, 0, 0 };
 
 static void gear_default_thresholds(void)
 {
@@ -39,7 +39,7 @@ static void gear_default_thresholds(void)
 
     for (i = 0; i < GEAR_COUNT - 1; i++)
     {
-        g_gear_thresholds[i] = defaults[i];
+        g_gear_state.thresholds[i] = defaults[i];
     }
 }
 
@@ -58,7 +58,7 @@ static void gear_save_thresholds(void)
     for (i = 0; i < GEAR_COUNT - 1; i++)
     {
         String key = "th" + String(i);
-        prefs.putUShort(key.c_str(), g_gear_thresholds[i]);
+        prefs.putUShort(key.c_str(), g_gear_state.thresholds[i]);
     }
     prefs.end();
 }
@@ -67,16 +67,16 @@ void gear_init(void)
 {
     Preferences prefs;
     u8 i;
-    u8 learned;
+    bool is_learned;
 
     gear_default_thresholds();
-    g_gear_current = GEAR_DEFAULT;
-    g_gear_src_duty = 0;
-    g_gear_src_ema = 0;
-    g_gear_confirm_ms = 0;
-    g_gear_learn_active = 0;
-    g_gear_learn_done = 0;
-    g_gear_learn_count = 0;
+    g_gear.current = GEAR_DEFAULT;
+    g_gear.src_duty = 0;
+    g_gear_state.src_ema = 0;
+    g_gear_state.confirm_ms = 0;
+    g_gear.is_learn_active = false;
+    g_gear.is_learn_done = false;
+    g_gear.learn_count = 0;
 
     if (!prefs.begin(GEAR_LEARN_NVS_NAMESPACE, false))
     {
@@ -84,16 +84,16 @@ void gear_init(void)
         return;
     }
 
-    learned = prefs.getUChar("learned", 0);
-    if (learned == 1)
+    is_learned = (prefs.getUChar("learned", 0) == 1);
+    if (is_learned)
     {
         for (i = 0; i < GEAR_COUNT - 1; i++)
         {
             String key = "th" + String(i);
-            u16 val = prefs.getUShort(key.c_str(), g_gear_thresholds[i]);
+            u16 val = prefs.getUShort(key.c_str(), g_gear_state.thresholds[i]);
             if (val >= GEAR_MIN_DUTY && val <= DUTY_SCALE)
             {
-                g_gear_thresholds[i] = val;
+                g_gear_state.thresholds[i] = val;
             }
         }
         log_printf("Gear learned thresholds loaded");
@@ -108,7 +108,7 @@ static u8 gear_classify(u16 duty)
 
     for (i = 0; i < GEAR_COUNT - 1; i++)
     {
-        if (duty >= g_gear_thresholds[i])
+        if (duty >= g_gear_state.thresholds[i])
         {
             g++;
         }
@@ -116,27 +116,27 @@ static u8 gear_classify(u16 duty)
     return g;
 }
 
-static u8 gear_is_distinct(u16 duty)
+static bool gear_is_distinct(u16 duty)
 {
     u8 i;
     u16 diff;
 
-    for (i = 0; i < g_gear_learn_count; i++)
+    for (i = 0; i < g_gear.learn_count; i++)
     {
-        if (duty > g_learned_levels[i])
+        if (duty > g_gear_state.learned_levels[i])
         {
-            diff = (u16)(duty - g_learned_levels[i]);
+            diff = (u16)(duty - g_gear_state.learned_levels[i]);
         }
         else
         {
-            diff = (u16)(g_learned_levels[i] - duty);
+            diff = (u16)(g_gear_state.learned_levels[i] - duty);
         }
         if (diff < GEAR_LEVEL_MIN_GAP)
         {
-            return 0;
+            return false;
         }
     }
-    return 1;
+    return true;
 }
 
 static void gear_sort_levels(void)
@@ -145,15 +145,15 @@ static void gear_sort_levels(void)
     u8 j;
     u16 tmp;
 
-    for (i = 0; i < g_gear_learn_count; i++)
+    for (i = 0; i < g_gear.learn_count; i++)
     {
-        for (j = i + 1; j < g_gear_learn_count; j++)
+        for (j = i + 1; j < g_gear.learn_count; j++)
         {
-            if (g_learned_levels[j] < g_learned_levels[i])
+            if (g_gear_state.learned_levels[j] < g_gear_state.learned_levels[i])
             {
-                tmp = g_learned_levels[i];
-                g_learned_levels[i] = g_learned_levels[j];
-                g_learned_levels[j] = tmp;
+                tmp = g_gear_state.learned_levels[i];
+                g_gear_state.learned_levels[i] = g_gear_state.learned_levels[j];
+                g_gear_state.learned_levels[j] = tmp;
             }
         }
     }
@@ -166,71 +166,71 @@ static void gear_finish_learn(void)
     gear_sort_levels();
     for (i = 0; i < GEAR_COUNT - 1; i++)
     {
-        g_gear_thresholds[i] = (u16)((g_learned_levels[i] + g_learned_levels[i + 1]) / 2);
+        g_gear_state.thresholds[i] = (u16)((g_gear_state.learned_levels[i] + g_gear_state.learned_levels[i + 1]) / 2);
     }
     gear_save_thresholds();
-    g_gear_learn_active = 0;
-    g_gear_learn_done = 1;
+    g_gear.is_learn_active = false;
+    g_gear.is_learn_done = true;
 
     log_printf("Gear learn done: %u levels, th0=%u%%",
-               (unsigned)g_gear_learn_count,
-               (unsigned)(g_gear_thresholds[0] / 100));
+               (unsigned)g_gear.learn_count,
+               (unsigned)(g_gear_state.thresholds[0] / 100));
 }
 
-static void gear_learn_update(u8 cmd, u16 duty)
+static void gear_learn_update(MotorCommand cmd, u16 duty)
 {
     u16 diff;
 
     if (cmd == CMD_STOP)
     {
-        g_learn_hold_ms = 0;
-        g_learn_captured = 0;
+        g_gear_state.learn_hold_ms = 0;
+        g_gear_state.is_learn_captured = false;
         return;
     }
-    if (g_learn_captured || duty < GEAR_MIN_DUTY)
+    if (g_gear_state.is_learn_captured || duty < GEAR_MIN_DUTY)
     {
         return;
     }
 
-    if (g_learn_hold_ms == 0)
+    if (g_gear_state.learn_hold_ms == 0)
     {
-        g_learn_start_duty = duty;
+        g_gear_state.learn_start_duty = duty;
     }
-    if (duty > g_learn_start_duty)
+    if (duty > g_gear_state.learn_start_duty)
     {
-        diff = (u16)(duty - g_learn_start_duty);
+        diff = (u16)(duty - g_gear_state.learn_start_duty);
     }
     else
     {
-        diff = (u16)(g_learn_start_duty - duty);
+        diff = (u16)(g_gear_state.learn_start_duty - duty);
     }
     if (diff > GEAR_LEVEL_MIN_GAP)
     {
-        g_learn_start_duty = duty;
-        g_learn_hold_ms = 0;
+        g_gear_state.learn_start_duty = duty;
+        g_gear_state.learn_hold_ms = 0;
         return;
     }
 
-    g_learn_hold_ms++;
-    if (g_learn_hold_ms < GEAR_LEARN_HOLD_MS)
+    g_gear_state.learn_hold_ms++;
+    if (g_gear_state.learn_hold_ms < GEAR_LEARN_HOLD_MS)
     {
         return;
     }
 
-    g_learn_captured = 1;
+    g_gear_state.is_learn_captured = true;
     if (!gear_is_distinct(duty))
     {
         log_printf("Gear level duplicate: %u%%", (unsigned)(duty / 100));
         return;
     }
-    if (g_gear_learn_count < GEAR_COUNT)
+    if (g_gear.learn_count < GEAR_COUNT)
     {
-        g_learned_levels[g_gear_learn_count] = duty;
-        g_gear_learn_count++;
+        g_gear_state.learned_levels[g_gear.learn_count] = duty;
+        g_gear.learn_count++;
         log_printf("Gear learn: captured level %u at %u%%",
-                   (unsigned)g_gear_learn_count, (unsigned)(duty / 100));
+                   (unsigned)g_gear.learn_count, (unsigned)(duty / 100));
     }
-    if (g_gear_learn_count >= GEAR_COUNT)
+    if (g_gear.learn_count >= GEAR_COUNT)
     {
         gear_finish_learn();
     }
@@ -238,61 +238,61 @@ static void gear_learn_update(u8 cmd, u16 duty)
 
 void gear_start_learn(void)
 {
-    g_gear_learn_count = 0;
-    g_gear_learn_active = 1;
-    g_gear_learn_done = 0;
-    g_learn_captured = 0;
-    g_learn_hold_ms = 0;
-    g_learn_start_duty = 0;
+    g_gear.learn_count = 0;
+    g_gear.is_learn_active = true;
+    g_gear.is_learn_done = false;
+    g_gear_state.is_learn_captured = false;
+    g_gear_state.learn_hold_ms = 0;
+    g_gear_state.learn_start_duty = 0;
     log_printf("Gear learn started: hold each gear >=%ums", GEAR_LEARN_HOLD_MS);
 }
 
-void gear_update(u8 cmd, u16 src_duty)
+void gear_update(MotorCommand cmd, u16 src_duty)
 {
     u8 new_gear;
 
-    g_gear_src_duty = src_duty;
+    g_gear.src_duty = src_duty;
 
-    if (g_gear_learn_active)
+    if (g_gear.is_learn_active)
     {
         gear_learn_update(cmd, src_duty);
     }
 
     if (cmd == CMD_STOP)
     {
-        g_gear_confirm_ms = 0;
+        g_gear_state.confirm_ms = 0;
         return;
     }
 
-    g_gear_src_ema = (u16)(((u32)g_gear_src_ema * 3 + src_duty) >> 2);
-    if (g_gear_src_ema < GEAR_MIN_DUTY)
+    g_gear_state.src_ema = (u16)(((u32)g_gear_state.src_ema * 3 + src_duty) >> 2);
+    if (g_gear_state.src_ema < GEAR_MIN_DUTY)
     {
-        g_gear_confirm_ms = 0;
+        g_gear_state.confirm_ms = 0;
         return;
     }
 
-    if (g_gear_confirm_ms < GEAR_CONFIRM_MS)
+    if (g_gear_state.confirm_ms < GEAR_CONFIRM_MS)
     {
-        g_gear_confirm_ms++;
+        g_gear_state.confirm_ms++;
         return;
     }
 
-    new_gear = gear_classify(g_gear_src_ema);
-    if (new_gear != g_gear_current)
+    new_gear = gear_classify(g_gear_state.src_ema);
+    if (new_gear != g_gear.current)
     {
         log_printf("Gear %u -> %u (src=%u%%, accel=%ums, decel=%ums)",
-                   (unsigned)g_gear_current, (unsigned)new_gear,
-                   (unsigned)(g_gear_src_ema / 100),
+                   (unsigned)g_gear.current, (unsigned)new_gear,
+                   (unsigned)(g_gear_state.src_ema / 100),
                    (unsigned)(cfg.accel_ms * accel_scale[new_gear - 1] / 100),
                    (unsigned)(cfg.decel_ms * decel_scale[new_gear - 1] / 100));
-        g_gear_current = new_gear;
+        g_gear.current = new_gear;
         motor_refresh_steps();
     }
 }
 
 u16 gear_get_accel_ms(void)
 {
-    u8 idx = g_gear_current;
+    u8 idx = g_gear.current;
     u32 ms;
 
     if (idx < 1)
@@ -313,7 +313,7 @@ u16 gear_get_accel_ms(void)
 
 u16 gear_get_decel_ms(void)
 {
-    u8 idx = g_gear_current;
+    u8 idx = g_gear.current;
     u32 ms;
 
     if (idx < 1)

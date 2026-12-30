@@ -7,6 +7,7 @@
  *   motor.h  / motor.cpp    LEDC PWM、ADC1 采集、缓加减速状态机
  *   battery.h / battery.cpp 4S 铁锂电池 OCV-SOC 估算 (静置 + 带载压降补偿)
  *   gear.h   / gear.cpp     遥控档位识别与分档加减速斜率 (支持网页学习标定)
+ *   rock.h   / rock.cpp     摇摇车模式检测与原板周期同步
  *   monitor.h / monitor.cpp WiFi AP、网页监控、SSE 推送、OTA 升级
  *   web_page.h              手机监控页面 HTML 模板
  *
@@ -44,6 +45,8 @@
  *   输入 WEB_LOGIN_PASSWORD 解锁 (无账号名); 会话令牌重启后失效
  *========================================================================*/
 
+#include <WiFi.h>
+#include <esp_system.h>
 #include "config.h"
 #include "logger.h"
 #include "motor.h"
@@ -67,9 +70,9 @@ void setup(void)
 
     log_printf("Boot reset reason=%d", (int)esp_reset_reason());
     log_printf("Boot OK: ESP32-C3, AP=%s, IP=%s", WIFI_AP_SSID, WiFi.softAPIP().toString().c_str());
-    log_printf("PWM=%luHz/%dbit, ADC_FULL=%lu, gear=%u, dynamic_full=%u",
-               PWM_FREQ_HZ, PWM_RESOLUTION_BITS, (unsigned long)ADC_FULL_DUTY_CODE,
-               (unsigned)g_gear_current, DYNAMIC_FULL_DUTY_ENABLE);
+    log_printf("PWM=%luHz/%dbit, ADC_FULL=%lu mV, gear=%u, dynamic_full=%u",
+               PWM_FREQ_HZ, PWM_RESOLUTION_BITS, (unsigned long)ADC_FULL_DUTY_MV,
+               (unsigned)g_gear.current, DYNAMIC_FULL_DUTY_ENABLE);
 
     motor_enable_driver();            /* 最后才使能 BTS7960 */
 }
