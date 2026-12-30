@@ -9,17 +9,102 @@
 #include "web_page.h"
 #include <WiFi.h>
 #include <WebServer.h>
-#include <HTTPUpdateServer.h>
+#include <Update.h>
 #include <DNSServer.h>
+#include <esp_system.h>
 
 static WebServer server(HTTP_PORT);
-static HTTPUpdateServer httpUpdater;
 static DNSServer dnsServer;
 static WiFiServer sseServer(SSE_PORT);
 static WiFiClient sseClient;
 static u32 sse_last_seq = 0;
 static u32 sse_last_push_ms = 0;
 static bool sse_write_ok = true;
+
+/* 单密码登录: 会话令牌同时用于 Cookie 与 SSE 鉴权 (设备重启后失效) */
+static char web_session_token[33];
+static u8  web_ota_upload_auth = 0;
+static u8  web_ota_upload_ok = 0;
+
+static void generate_session_token(void)
+{
+    static const char hex[] = "0123456789abcdef";
+    u32 rnd[4];
+    int i;
+    int j;
+
+    for (i = 0; i < 4; i++)
+    {
+        rnd[i] = esp_random();
+    }
+    for (i = 0; i < 4; i++)
+    {
+        for (j = 0; j < 8; j++)
+        {
+            web_session_token[i * 8 + j] = hex[(rnd[i] >> (j * 4)) & 0x0F];
+        }
+    }
+    web_session_token[32] = '\0';
+}
+
+static u8 web_auth_check(void)
+{
+    String cookie;
+
+    if (web_session_token[0] == '\0')
+    {
+        return 0;
+    }
+    cookie = server.header(WEB_SESSION_COOKIE);
+    if (cookie.length() == 32 && cookie.equals(web_session_token))
+    {
+        return 1;
+    }
+    return 0;
+}
+
+static void web_send_session_cookie(void)
+{
+    String header = String(WEB_SESSION_COOKIE) + "=" + web_session_token
+                    + "; Path=/; Max-Age=" + String(WEB_SESSION_MAX_AGE);
+
+    server.sendHeader("Set-Cookie", header);
+}
+
+static void web_auth_deny(u8 wrong_password)
+{
+    String html = FPSTR(LOGIN_PAGE_HTML);
+    String tip = "请输入访问密码";
+
+    if (wrong_password)
+    {
+        tip = "密码错误，请重新输入";
+    }
+    html.replace("__LOGIN_TIP__", tip);
+    server.sendHeader("Cache-Control", "no-store");
+    server.send(401, "text/html; charset=utf-8", html);
+}
+
+static u8 sse_token_matches(const String &req)
+{
+    int pos = req.indexOf("token=");
+    String token;
+
+    if (pos < 0 || web_session_token[0] == '\0')
+    {
+        return 0;
+    }
+    token = req.substring(pos + 6, pos + 6 + 32);
+    if (token.length() != 32)
+    {
+        return 0;
+    }
+    if (token.equals(web_session_token))
+    {
+        return 1;
+    }
+    return 0;
+}
 
 /*========================================================================
  * 一、SSE 实时状态与日志推送 (独立端口 81)
@@ -105,6 +190,7 @@ static void sse_accept_client(void)
 {
     String req;
     u32 last = 0;
+    u8 auth_ok = 0;
     int pos;
     int i;
 
@@ -121,6 +207,10 @@ static void sse_accept_client(void)
     {
         last = (u32)atol(req.c_str() + pos + 5);
     }
+    if (sse_token_matches(req))
+    {
+        auth_ok = 1;
+    }
 
     /* 读取剩余请求头, 支持浏览器自动带上的 Last-Event-ID */
     for (i = 0; i < 30; i++)
@@ -135,6 +225,16 @@ static void sse_accept_client(void)
         {
             last = (u32)atol(line.c_str() + 14);
         }
+    }
+
+    if (!auth_ok)
+    {
+        sseClient.println("HTTP/1.1 401 Unauthorized");
+        sseClient.println("Content-Length: 0");
+        sseClient.println("Connection: close");
+        sseClient.println();
+        sseClient.stop();
+        return;
     }
 
     sseClient.println("HTTP/1.1 200 OK");
@@ -192,9 +292,50 @@ static void sse_tick(void)
 /*========================================================================
  * 二、HTTP 路由
  *========================================================================*/
+static void handle_login(void)
+{
+    String pwd = server.arg("password");
+
+    if (pwd.equals(WEB_LOGIN_PASSWORD))
+    {
+        web_send_session_cookie();
+        server.sendHeader("Location", "/");
+        server.send(302, "text/plain; charset=utf-8", "登录成功");
+        log_printf("Web login OK");
+        return;
+    }
+    web_auth_deny(1);
+    log_printf("Web login failed");
+}
+
+static void handle_logout(void)
+{
+    String header = String(WEB_SESSION_COOKIE) + "=; Path=/; Max-Age=0";
+
+    server.sendHeader("Set-Cookie", header);
+    server.sendHeader("Location", "/");
+    server.send(302, "text/plain; charset=utf-8", "已退出登录");
+}
+
+static void handle_auth_token(void)
+{
+    if (!web_auth_check())
+    {
+        web_auth_deny(0);
+        return;
+    }
+    server.send(200, "text/plain; charset=utf-8", web_session_token);
+}
+
 static void handle_root(void)
 {
     String html = FPSTR(INDEX_HTML);
+
+    if (!web_auth_check())
+    {
+        web_auth_deny(0);
+        return;
+    }
 
     html.replace("__SSE_PORT__", String(SSE_PORT));
     html.replace("__GEAR_COUNT__", String(GEAR_COUNT));
@@ -206,6 +347,12 @@ static void handle_status(void)
     u32 duty_int = g_duty / 100;
     u32 duty_frac = g_duty % 100;
     String out;
+
+    if (!web_auth_check())
+    {
+        web_auth_deny(0);
+        return;
+    }
 
     out = "{";
     out += "\"state\":" + String(g_state) + ",";
@@ -232,6 +379,12 @@ static void handle_config_get(void)
 {
     String out;
 
+    if (!web_auth_check())
+    {
+        web_auth_deny(0);
+        return;
+    }
+
     out = "{";
     out += "\"accel_ms\":" + String(cfg.accel_ms) + ",";
     out += "\"decel_ms\":" + String(cfg.decel_ms) + ",";
@@ -250,6 +403,12 @@ static void handle_config_save(void)
 {
     String body = server.arg("plain");
     int idx;
+
+    if (!web_auth_check())
+    {
+        web_auth_deny(0);
+        return;
+    }
 
     /* 简易 JSON 数值解析, 避免引入额外库 */
     idx = body.indexOf("\"accel_ms\"");
@@ -285,6 +444,11 @@ static void handle_config_save(void)
 
 static void handle_config_reset(void)
 {
+    if (!web_auth_check())
+    {
+        web_auth_deny(0);
+        return;
+    }
     config_set_default();
     config_save();
     log_printf("Config reset to default");
@@ -293,6 +457,11 @@ static void handle_config_reset(void)
 
 static void handle_ota_prepare(void)
 {
+    if (!web_auth_check())
+    {
+        web_auth_deny(0);
+        return;
+    }
     motor_ota_lock();
     log_printf("OTA mode entered, motor locked");
     server.send(200, "text/plain; charset=utf-8", "电机已停机，即将跳转升级页面");
@@ -300,8 +469,99 @@ static void handle_ota_prepare(void)
 
 static void handle_gear_learn(void)
 {
+    if (!web_auth_check())
+    {
+        web_auth_deny(0);
+        return;
+    }
     gear_start_learn();
     server.send(200, "text/plain; charset=utf-8", "开始学习档位：请依次按住每个档位至少0.5秒");
+}
+
+/* 自行实现 OTA 上传, 使 /update 的 GET 与 POST 都经过同一套密码判定 */
+static void handle_ota_page(void)
+{
+    String html = FPSTR(OTA_PAGE_HTML);
+
+    if (!web_auth_check())
+    {
+        web_auth_deny(0);
+        return;
+    }
+    server.send(200, "text/html; charset=utf-8", html);
+}
+
+static void handle_ota_upload(void)
+{
+    HTTPUpload &upload = server.upload();
+
+    if (upload.status == UPLOAD_FILE_START)
+    {
+        web_ota_upload_auth = web_auth_check();
+        web_ota_upload_ok = 0;
+        if (!web_ota_upload_auth)
+        {
+            return;
+        }
+        motor_ota_lock();
+        log_printf("OTA upload start, size=%u", (unsigned)upload.totalSize);
+        if (!Update.begin(UPDATE_SIZE_UNKNOWN))
+        {
+            web_ota_upload_ok = 0;
+            Update.printError(Serial);
+        }
+        else
+        {
+            web_ota_upload_ok = 1;
+        }
+    }
+    else if (upload.status == UPLOAD_FILE_WRITE)
+    {
+        if (!web_ota_upload_auth || !web_ota_upload_ok)
+        {
+            return;
+        }
+        if (Update.write(upload.buf, upload.currentSize) != upload.currentSize)
+        {
+            web_ota_upload_ok = 0;
+            Update.printError(Serial);
+        }
+    }
+    else if (upload.status == UPLOAD_FILE_END)
+    {
+        if (!web_ota_upload_auth || !web_ota_upload_ok)
+        {
+            return;
+        }
+        if (Update.end(true))
+        {
+            log_printf("OTA upload OK, rebooting");
+        }
+        else
+        {
+            web_ota_upload_ok = 0;
+            Update.printError(Serial);
+        }
+    }
+}
+
+static void handle_ota_post(void)
+{
+    if (!web_auth_check() || !web_ota_upload_auth)
+    {
+        web_auth_deny(0);
+        return;
+    }
+    if (web_ota_upload_ok && Update.isFinished())
+    {
+        server.send(200, "text/plain; charset=utf-8", "升级成功，正在重启");
+        delay(200);
+        ESP.restart();
+    }
+    else
+    {
+        server.send(500, "text/plain; charset=utf-8", "升级失败，请重新上传固件 .bin");
+    }
 }
 
 /*========================================================================
@@ -317,14 +577,21 @@ void monitor_init(void)
     dnsServer.start(53, "*", WiFi.softAPIP());
 #endif
 
+    generate_session_token();
+
     server.on("/", HTTP_GET, handle_root);
+    server.on("/api/login", HTTP_POST, handle_login);
+    server.on("/api/logout", HTTP_POST, handle_logout);
+    server.on("/api/auth_token", HTTP_GET, handle_auth_token);
     server.on("/api/status", HTTP_GET, handle_status);
     server.on("/api/config", HTTP_GET, handle_config_get);
     server.on("/api/config", HTTP_POST, handle_config_save);
     server.on("/api/reset", HTTP_GET, handle_config_reset);
     server.on("/api/ota", HTTP_POST, handle_ota_prepare);
     server.on("/api/gear_learn", HTTP_POST, handle_gear_learn);
-    httpUpdater.setup(&server, OTA_PATH, OTA_USER, OTA_PASS);
+    server.on(OTA_PATH, HTTP_GET, handle_ota_page);
+    server.on(OTA_PATH, HTTP_POST, handle_ota_post, handle_ota_upload);
+    server.onNotFound(handle_root);
     server.begin();
     sseServer.begin();
 }

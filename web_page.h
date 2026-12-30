@@ -5,6 +5,68 @@
 #ifndef WEB_PAGE_H
 #define WEB_PAGE_H
 
+static const char LOGIN_PAGE_HTML[] PROGMEM = R"rawliteral(
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>遥控车控制器 · 访问验证</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0f141b;color:#e6edf5;font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;padding:16px}
+.card{width:100%;max-width:340px;background:#18202a;border:1px solid #2a3645;border-radius:12px;padding:20px}
+h1{font-size:17px;margin:0 0 4px;color:#4fc3f7}
+.sub{color:#8b9bb0;font-size:12px;margin-bottom:16px}
+.tip{color:#f59e0b;font-size:12px;min-height:20px;margin-bottom:10px}
+input{width:100%;background:#0f1620;border:1px solid #344254;border-radius:6px;color:#e6edf5;padding:10px;font-size:16px}
+button{width:100%;background:#1d6fbd;color:#fff;border:0;border-radius:6px;padding:10px;font-size:15px;cursor:pointer;margin-top:14px}
+</style>
+</head>
+<body>
+<div class="card">
+<h1>遥控车缓启动控制器</h1>
+<div class="sub">ESP32-C3 &nbsp;|&nbsp; 访问受密码保护</div>
+<div class="tip" id="tip">__LOGIN_TIP__</div>
+<form method="post" action="/api/login">
+<input id="pwd" name="password" type="password" inputmode="numeric" autocomplete="current-password" placeholder="请输入访问密码" autofocus>
+<button type="submit">解锁</button>
+</form>
+</div>
+</body>
+</html>
+)rawliteral";
+
+static const char OTA_PAGE_HTML[] PROGMEM = R"rawliteral(
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>OTA 在线升级</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#0f141b;color:#e6edf5;font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;padding:16px}
+.card{max-width:420px;margin:0 auto;background:#18202a;border:1px solid #2a3645;border-radius:10px;padding:18px}
+h1{font-size:17px;margin:0 0 8px;color:#4fc3f7}
+.tip{color:#8b9bb0;font-size:12px;margin-bottom:14px}
+input{width:100%;background:#0f1620;border:1px solid #344254;border-radius:6px;color:#e6edf5;padding:8px;font-size:14px}
+button{width:100%;background:#b45309;color:#fff;border:0;border-radius:6px;padding:10px;font-size:15px;cursor:pointer;margin-top:14px}
+</style>
+</head>
+<body>
+<div class="card">
+<h1>OTA 在线升级</h1>
+<div class="tip">上传 Arduino IDE 导出的 .bin 固件，完成后自动重启。升级期间电机已停机锁定。</div>
+<form method="post" action="/update" enctype="multipart/form-data">
+<input type="file" name="firmware" accept=".bin" required>
+<button type="submit">上传并升级</button>
+</form>
+</div>
+</body>
+</html>
+)rawliteral";
+
 static const char INDEX_HTML[] PROGMEM = R"rawliteral(
 <!DOCTYPE html>
 <html lang="zh-CN">
@@ -132,7 +194,21 @@ function applyCfg(c){
 }
 
 function connect(){
-  var es = new EventSource('http://' + location.hostname + ':__SSE_PORT__/?last=' + lastSeq);
+  fetch('/api/auth_token').then(function(r){
+    if (!r.ok){
+      location.reload();
+      return '';
+    }
+    return r.text();
+  }).then(function(token){
+    if (token){
+      startSse(token);
+    }
+  });
+}
+
+function startSse(token){
+  var es = new EventSource('http://' + location.hostname + ':__SSE_PORT__/?token=' + token + '&last=' + lastSeq);
   es.addEventListener('status', function(e){
     var s = JSON.parse(e.data);
     el('uptime').textContent = fmtTime(s.run_ms);
@@ -172,6 +248,11 @@ function connect(){
     lastSeq = Number(e.lastEventId);
     addLog(e.data);
   });
+  es.onerror = function(){
+    if (es.readyState === EventSource.CLOSED){
+      location.reload();
+    }
+  };
 }
 
 function loadCfg(){

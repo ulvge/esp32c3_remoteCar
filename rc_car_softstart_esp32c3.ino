@@ -19,16 +19,16 @@
  *   GPIO0   <- 原板 M+ 经 100k/10k 分压 + 10uF 低通 (τ≈9ms)  (ADC1_CH0)
  *   GPIO1   <- 原板 M- 经同样分压与低通                       (ADC1_CH1)
  *   GPIO3   <- BTS7960 IS  经同样分压 (可选, 电流保护)         (ADC1_CH2)
- *   GPIO4   <- 12V 电池经 100k/10k 分压 (可选, 电池电压显示)   (ADC1_CH3)
+ *   GPIO4   <- 4S 铁锂电池经 100k/10k 分压 (电量估算)          (ADC1_CH3)
  *   GPIO20/21 <- UART0 TX/RX (板载 USB 串口, 不占用)
  *
- *   BTS7960 B+ / B- -> 12V 电池 (经 20A 保险丝 + SMBJ18A + 1000uF)
+ *   BTS7960 B+ / B- -> 3.2V x 4 = 12.8V 铁锂电池 (经 20A 保险丝 + SMBJ18A + 1000uF)
  *   BTS7960 M+ / M- -> 电机
  *   BTS7960 VCC     -> 5V (LM2596-5.0), GND 与 ESP32-C3 共地
  *
  *   ADC 说明: ESP32-C3 使用 ADC1 (GPIO0~GPIO5), WiFi 开启时不受影响;
  *             11dB 衰减标称满量程 3.3V, 实测约 3.1V, 可用 ADC_VREF_MV 校准
- *             100k 上臂 + 10k 下臂: 12V -> 1.09V, 12.6V -> 1.145V
+ *             100k 上臂 + 10k 下臂: 12.8V -> 1.16V, 14.6V -> 1.33V
  *             分压中点只并 10uF 到 GND, 不要再串 47k/并 22k (会改变分压比并拖慢点按响应)
  *   避开 strapping 引脚 GPIO2 / GPIO8 / GPIO9, 以及 flash 占用 GPIO11~GPIO17
  *
@@ -41,11 +41,14 @@
  *   工具 -> USB CDC On Boot: "Disabled"
  *   注意: Arduino IDE 要求 sketch 文件夹名与主 .ino 文件名一致
  *   手机连热点 "RC-CAR-SOFTSTART" 后打开 http://192.168.4.1
+ *   输入 WEB_LOGIN_PASSWORD 解锁 (无账号名); 会话令牌重启后失效
  *========================================================================*/
 
 #include "config.h"
 #include "logger.h"
 #include "motor.h"
+#include "battery.h"
+#include "gear.h"
 #include "monitor.h"
 
 void setup(void)
@@ -58,12 +61,15 @@ void setup(void)
 #endif
 
     config_load();
+    gear_init();                      /* 读取 NVS 中学习到的档位阈值 */
+    battery_init();                   /* 建立初始 OCV 锚点 */
     monitor_init();
 
     log_printf("Boot reset reason=%d", (int)esp_reset_reason());
     log_printf("Boot OK: ESP32-C3, AP=%s, IP=%s", WIFI_AP_SSID, WiFi.softAPIP().toString().c_str());
-    log_printf("PWM=%luHz/%dbit, ADC_FULL=%lu, REL will show release level",
-               PWM_FREQ_HZ, PWM_RESOLUTION_BITS, (unsigned long)ADC_FULL_DUTY_CODE);
+    log_printf("PWM=%luHz/%dbit, ADC_FULL=%lu, gear=%u, dynamic_full=%u",
+               PWM_FREQ_HZ, PWM_RESOLUTION_BITS, (unsigned long)ADC_FULL_DUTY_CODE,
+               (unsigned)g_gear_current, DYNAMIC_FULL_DUTY_ENABLE);
 
     motor_enable_driver();            /* 最后才使能 BTS7960 */
 }

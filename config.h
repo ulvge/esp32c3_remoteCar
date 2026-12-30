@@ -25,9 +25,10 @@ typedef unsigned long  u32;
 #define SSE_PORT                81               /* 独立端口推送状态与日志, 不阻塞网页和 OTA */
 #define CAPTIVE_PORTAL_ENABLE   1                /* 1=手机连热点自动弹出配置页 */
 #define OTA_PATH                "/update"
-#define OTA_USER                ""               /* 留空免认证; 如需密码填此处与下项 */
-#define OTA_PASS                ""
 #define OTA_PREPARE_LOCK_MS     60000UL          /* 进入升级模式后保持停机的保护时间 */
+#define WEB_LOGIN_PASSWORD      "123456780"      /* 网页登录固定密码 (无需账号名) */
+#define WEB_SESSION_COOKIE      "rc_car_session" /* 登录会话 Cookie 名 */
+#define WEB_SESSION_MAX_AGE     86400            /* 登录保持时间, 秒; 重启后会话失效 */
 
 /*========================================================================
  * 二、引脚定义 (ESP32-C3, 避开 strapping GPIO2/8/9 与 flash GPIO11~17)
@@ -121,12 +122,18 @@ typedef unsigned long  u32;
  *========================================================================*/
 #define BATT_CELL_COUNT                 4
 #define BATT_VOLT_CALIB_PCT             100      /* 电压读数校准 %, 与万用表对比后微调 */
-#define BATT_OCV_MV_TABLE               {10000, 11000, 11700, 12100, 12400, 12600, \
-                                         12750, 12850, 12950, 13050, 13150, 13250, \
-                                         13400, 13650}
-#define BATT_OCV_SOC_TABLE              {0,     2,     6,     12,    20,    30,    \
-                                         40,    50,    60,    70,    80,    90,    \
-                                         95,    100}
+/* 29 点 OCV-SOC 表, 平坦区 (12.4~13.3V) 每 40~120mV 一个分档,
+ * 点越密, 分段线性插值越贴近真实 4S 铁锂放电曲线; 两表点数和顺序必须一一对应 */
+#define BATT_OCV_MV_TABLE               {10000, 10800, 11200, 11600, 12000, 12200, \
+                                         12400, 12520, 12640, 12720, 12780, 12840, \
+                                         12880, 12920, 12960, 13000, 13040, 13080, \
+                                         13120, 13160, 13200, 13240, 13280, 13320, \
+                                         13400, 13500, 13600, 13700, 13800}
+#define BATT_OCV_SOC_TABLE              {0,     1,     2,     4,     6,     9,     \
+                                         12,    16,    20,    25,    30,    35,    \
+                                         40,    45,    50,    55,    60,    64,    \
+                                         68,    72,    76,    80,    84,    88,    \
+                                         92,    95,    98,    99,    100}
 #define BATT_OCV_EMPTY_MV               10000UL  /* 0% 对应的静置电压, 防止锚点无下限跟随 */
 #define BATT_CHARGE_DETECT_MV           14200UL  /* 静置且高于此值判为正在充电 */
 #define BATT_CHARGE_HYST_MV             200UL    /* 充电判断回差 */

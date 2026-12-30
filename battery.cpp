@@ -8,11 +8,12 @@
  *   3. 用补偿后的 OCV 查 4S 铁锂 OCV-SOC 表 (线性插值), 再做平滑输出
  *   4. 静置电压高于充电阈值时判为充电中, SOC 置 100%
  *
- * 精度说明: 铁锂放电平台极平, 单靠电压在 30%~80% 区间误差约 ±10~15%,
- *           若接入 IS 电流脚并做安时积分可进一步提高, 当前以电压+压降补偿为主
+ * 精度说明: 铁锂放电平台极平, 单靠电压在 30%~80% 区间误差约 ±10~15%;
+ *           本版本只做电压+压降补偿与加密插值, 不做安时积分
  *========================================================================*/
 #include "battery.h"
 #include "motor.h"
+#include "logger.h"
 
 static const u16 ocv_mv_table[] = BATT_OCV_MV_TABLE;
 static const u8  ocv_soc_table[] = BATT_OCV_SOC_TABLE;
@@ -37,6 +38,7 @@ static u16 g_sag_learn_ms = 0;
 static u32 g_load_start_ms = 0;
 static u32 g_last_ms = 0;
 static u8  g_init = 0;
+static u8  g_anchor_logged = 0;
 
 /* ADC 码 -> 电池电压 mV, 全项目统一使用此函数 */
 u16 battery_adc_to_mv(u16 code)
@@ -184,7 +186,8 @@ static void battery_learn_r_by_current(u32 cur_ma)
 }
 #endif
 
-void battery_init(void)
+/* 首帧有效 ADC 到达后才建立初始 OCV 锚点 */
+static void battery_init_from_adc(void)
 {
     g_last_ms = millis();
     g_load_start_ms = g_last_ms;
@@ -200,6 +203,20 @@ void battery_init(void)
     g_init = 1;
 }
 
+void battery_init(void)
+{
+    g_init = 0;
+    g_anchor_logged = 0;
+    g_batt_mv = 0;
+    g_batt_ocv_mv = 0;
+    g_batt_soc_x10 = 0;
+    g_batt_sag_mv = 0;
+    g_batt_current_ma = 0;
+    g_batt_rest_ms = 0;
+    g_batt_loaded = 0;
+    g_batt_charging = 0;
+}
+
 void battery_tick(void)
 {
     u32 now = millis();
@@ -210,15 +227,20 @@ void battery_tick(void)
     u16 soc_raw;
     u32 cur_ma;
 
+    if (g_adc_batt < 100)
+    {
+        return;                       /* ADC 尚未采到有效值 */
+    }
+    if (!g_init)
+    {
+        battery_init_from_adc();
+        return;
+    }
+
     g_last_ms = now;
     if (dt > 100)
     {
         dt = 100;
-    }
-    if (!g_init)
-    {
-        battery_init();
-        return;
     }
 
     v_mv = battery_adc_to_mv(g_adc_batt);
@@ -270,6 +292,14 @@ void battery_tick(void)
             g_batt_ocv_mv = g_ocv_anchor;
             g_batt_sag_mv = 0;
             g_batt_current_ma = 0;
+            if (!g_anchor_logged)
+            {
+                g_anchor_logged = 1;
+                log_printf("Battery OCV=%u mV, SOC=%u.%u%%",
+                           (unsigned)g_ocv_anchor,
+                           (unsigned)(g_batt_soc_x10 / 10),
+                           (unsigned)(g_batt_soc_x10 % 10));
+            }
         }
         else
         {
